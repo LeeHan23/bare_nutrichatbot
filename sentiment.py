@@ -201,7 +201,9 @@ _TONE_RULE = (
     "'I sense you are…' or 'it sounds like you feel…', and do NOT ask how they are feeling. "
     "That includes emotion words about the patient anywhere in the reply (worry, worried, concern, "
     "stress, upset, frustration, sad, scared, risau, takut, sedih): say what the step makes easier "
-    "('so meals are simpler to plan'), not what it does to their feelings ('to ease your worry')."
+    "('so meals are simpler to plan'), not what it does to their feelings ('to ease your worry'). "
+    "Your closing follow-up question must be about food, meals, routine or a practical step "
+    "(e.g. 'What do you usually have for breakfast?'), never about feelings, mood or coping."
 )
 
 TONE_GUIDANCE = {
