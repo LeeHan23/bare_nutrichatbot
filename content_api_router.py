@@ -50,8 +50,8 @@ def _with_videos(content, level: str | None, seed: int):
     one's YouTube link and how-to explanation from the catalog (both 1:1 with
     the title), and fill items generated with no highlights with level-matched
     catalog exercises. Returns a copy."""
-    if not isinstance(content, dict):
-        return content
+    if not isinstance(content, dict) or content.get("format") == "rulespolicy":
+        return content  # RulesPolicy tasks carry their own video_url
     from exercise_lookup import list_all
     highlights = content.get("catalog_highlights") or _level_exercises(level, seed)
     cat = {v["exercise_title"]: v for v in list_all() if v.get("approved", True)}

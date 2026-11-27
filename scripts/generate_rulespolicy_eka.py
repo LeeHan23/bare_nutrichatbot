@@ -1,8 +1,15 @@
 """
-Sample one week of EKA content in the RulesPolicy "Task Generation Engine"
-format (MyHeartCoach_RulesPolicyTables_v2.xlsx, Prompt tab), plus
-`contraindications` from its EKA schema tab. For review only: writes
-materials/samples/eka_week{N}_rulespolicy.{json,xlsx}, never the database.
+Weekly EKA content in the RulesPolicy "Task Generation Engine" format
+(MyHeartCoach_RulesPolicyTables_v2.xlsx, Prompt tab), plus `contraindications`
+from its EKA schema tab. This is what My Heart Coach gets
+(scripts/push_mhc_user_eka.py) once a reviewer approves it on /eka-review.
+
+Per (condition group, E/K/A, level or onboarding stage): one task per weekday
+(TASKS_PER_VARIANT), each its own "Generate ONE task" call, told the earlier
+ones so the week doesn't repeat. --save writes each variant to content_materials
+as raw_tips {"format": "rulespolicy", "tasks": [...]}, replacing that week's row
+in place (same id, review notes kept, approval reset). Also writes
+materials/eka_week{N}_rulespolicy.{json,xlsx}.
 
 Reuses generate_weekly_eka.py's weekly topics, L0-L3/OB1-3 variants, RAG
 retrieval and safety rules; only the output shape changes.
@@ -12,8 +19,9 @@ intensity, duration, frequency and video link come from the catalog in code;
 the LLM writes description/instructions/stop conditions/contraindications/
 safety note, with instructions based only on the catalog's own explanation.
 
-    python scripts/sample_rulespolicy_week.py --week 48
-    python scripts/sample_rulespolicy_week.py --week 48 --group CKD --type E   # quick test
+    python scripts/generate_rulespolicy_eka.py --week 48 --save          # weekly cron does this
+    python scripts/generate_rulespolicy_eka.py --week 48 --group CKD --type E   # quick test, no DB
+    python scripts/generate_rulespolicy_eka.py --week 48 --retry-failed --save  # redo failed tasks only
 """
 import argparse
 import json
@@ -31,11 +39,18 @@ from exercise_lookup import pick_level_exercises
 from generate_weekly_eka import (build_eka_cases, _expand_variants, _retrieve_chunks,
                                  _call_and_parse, _SAFETY_GUARDRAILS)
 
+TASKS_PER_VARIANT = 7  # one per weekday
+FORMAT = "rulespolicy"
+
 _RULES = {
     "E": "Stop conditions and safety note are mandatory. Use simple language. No medical claims. "
          "No diagnostic advice. No competitive exercise language.",
     "K": "Maximum 3 key points. Easy reading level. Actionable tip must be lifestyle-based. "
-         "No treatment recommendations. No medication adjustment advice.",
+         "No treatment recommendations. No medication adjustment advice. "
+         # Added 2026-11-26: week 48 gave T2DM users a pregnancy glucose target (<95 mg/dL);
+         # RulesPolicy L0 says "no disease thresholds" and the chatbot prompt "never interpret labs".
+         "No numbers for blood sugar, blood pressure, cholesterol, kidney or other test targets or "
+         "thresholds: say the care team sets each person's own targets.",
     "A": "Must be ADL-focused when required. Non-structured activities preferred for higher-risk users. "
          "Motivational but not demanding. No exercise prescription in Activity tasks.",
 }
@@ -45,6 +60,11 @@ def _header(v):
     return (f"TOPIC: {v['prompt_topic']}\nCONDITION GROUP: {v['group']}\n"
             f"LEVEL: {v['personalization_level'] or v['onboarding_stage']}\n\n"
             f"{_SAFETY_GUARDRAILS}\nLEVEL RULES (mandatory, override everything else):\n{v['guidance']}\n")
+
+
+def _avoid(titles):
+    return ("\nALREADY USED THIS WEEK (write a different task, not a rewording of these):\n"
+            + "\n".join(f"- {t}" for t in titles) + "\n") if titles else ""
 
 
 def _rules(v):
@@ -110,9 +130,10 @@ def _match_title(title, by_title):
     return hits[0] if len(hits) == 1 else None
 
 
-def _exercise(v, seed):
+def _exercise(v, seed, avoid=()):
     level = v["personalization_level"] or v["onboarding_stage"]
-    candidates = pick_level_exercises(level, seed, n=8)
+    candidates = [c for c in pick_level_exercises(level, seed, n=16) if c["exercise_title"] not in avoid][:8] \
+        or pick_level_exercises(level, seed, n=8)  # tiny catalogs (L3): repeats beat no exercise
     if not candidates:
         return {"type": "exercise", "error": f"no catalog exercise allowed for {level}"}
     rules = _rules(v)["exercise"]
@@ -121,7 +142,7 @@ def _exercise(v, seed):
         for c in candidates)
     prompt = f"""You are a cardiovascular health task recommendation engine for a Malaysian programme. Generate ONE exercise task.
 
-{_header(v)}
+{_header(v)}{_avoid(list(avoid))}
 ALLOWED EXERCISES (approved video catalog; each has a Malay explanation of how it is done). Choose the ONE that best fits the topic and copy its title exactly:
 {cand_text}
 
@@ -158,10 +179,10 @@ Return ONLY valid JSON, no prose, no markdown fences:
     return task
 
 
-def _knowledge(v, chunks):
+def _knowledge(v, chunks, avoid=()):
     prompt = f"""You are a cardiovascular health task recommendation engine for a Malaysian programme. Generate ONE knowledge task.
 
-{_header(v)}
+{_header(v)}{_avoid(list(avoid))}
 CLINICAL EVIDENCE:
 {chunks or "No guideline chunks available; use well-established patient education only."}
 
@@ -178,10 +199,10 @@ Return ONLY valid JSON, no prose, no markdown fences:
     return {"type": "knowledge", **out}
 
 
-def _activity(v):
+def _activity(v, avoid=()):
     prompt = f"""You are a cardiovascular health task recommendation engine for a Malaysian programme. Generate ONE daily activity task.
 
-{_header(v)}
+{_header(v)}{_avoid(list(avoid))}
 RULES: {_RULES['A']}
 
 Return ONLY valid JSON, no prose, no markdown fences:
@@ -206,15 +227,15 @@ def _write_excel(items, path):
     wb.remove(wb.active)
     for ctype, name in (("E", "Exercise"), ("K", "Knowledge"), ("A", "Activity")):
         ws = wb.create_sheet(name)
-        cols = ["group", "level", "week topic"] + _FIELDS[ctype]
+        cols = ["group", "level", "week topic", "day"] + _FIELDS[ctype]
         ws.append(cols)
         for c in ws[1]:
             c.font = Font(bold=True)
         for it in (i for i in items if i["content_type"] == ctype):
-            t = it["task"]
-            ws.append([it["group"], it["level"], it["week_topic"]] + [
-                "\n".join(f"• {x}" for x in t.get(f)) if isinstance(t.get(f), list) else t.get(f)
-                for f in _FIELDS[ctype]])
+            for day, t in enumerate(it["tasks"], 1):
+                ws.append([it["group"], it["level"], it["week_topic"], day] + [
+                    "\n".join(f"• {x}" for x in t.get(f)) if isinstance(t.get(f), list) else t.get(f)
+                    for f in _FIELDS[ctype]])
         for col in ws.columns:
             ws.column_dimensions[col[0].column_letter].width = 40
             for c in col:
@@ -227,39 +248,80 @@ def _failed(task):
     return bool(task.get("parse_error") or task.get("error"))
 
 
-def main(week, group=None, ctype=None, client_id=4, retry_failed=False):
+def _task(v, i, k, chunks, done):
+    """Task k (0-based weekday) of variant i, avoiding the variant's earlier titles."""
+    avoid = [t["title"] for t in done if not _failed(t) and t.get("title")]
+    try:
+        if v["content_type"] == "E":
+            return _exercise(v, seed=i + 37 * k, avoid=avoid)  # k=0 keeps seed=i, as the first sample run
+        if v["content_type"] == "K":
+            return _knowledge(v, chunks, avoid)
+        return _activity(v, avoid)
+    except Exception as e:
+        return {"error": str(e)}
+
+
+def save(items):
+    """Each fully generated variant replaces its week's content_materials row in
+    place (upsert_eka_material force=True: same id and notes, approval reset).
+    Variants with a failed task are left alone; --retry-failed --save fixes them."""
+    import database as db
+    by_key = {(c["group"], c["content_type"], v["personalization_level"], v["onboarding_stage"]): v
+              for c in build_eka_cases(items[0]["week_number"]) for v in _expand_variants(c)}
+    session = db.SessionLocal()
+    saved = skipped = 0
+    try:
+        for it in items:
+            if len(it["tasks"]) < TASKS_PER_VARIANT or any(_failed(t) for t in it["tasks"]):
+                skipped += 1
+                continue
+            lvl = it["level"]
+            v = by_key[(it["group"], it["content_type"], lvl if lvl.startswith("L") else None,
+                        lvl if lvl.startswith("OB") else None)]
+            db.upsert_eka_material(
+                session, condition_group=v["group"], condition_tags=v["condition_tags"],
+                content_type=v["content_type"], week_number=v["week_number"], topic=v["topic"],
+                title=v["title"], raw_content={"format": FORMAT, "tasks": it["tasks"]}, force=True,
+                personalization_level=v["personalization_level"], onboarding_stage=v["onboarding_stage"])
+            saved += 1
+    finally:
+        session.close()
+    print(f"Saved {saved} variants to content_materials (pending review); {skipped} skipped with failed tasks")
+
+
+def main(week, group=None, ctype=None, client_id=4, retry_failed=False, do_save=False):
     cases = [c for c in build_eka_cases(week)
              if (not group or c["group"] == group) and (not ctype or c["content_type"] == ctype)]
     variants = [v for c in cases for v in _expand_variants(c)]
-    out_dir = os.path.join(ROOT, "materials", "samples")
-    os.makedirs(out_dir, exist_ok=True)
-    stem = os.path.join(out_dir, f"eka_week{week}_rulespolicy" + (f"_{group}" if group else "") + (f"_{ctype}" if ctype else ""))
-    # --retry-failed keeps the good tasks of an earlier run and redoes only the failed
-    # ones (same variant order, same seeds).
+    stem = os.path.join(ROOT, "materials", f"eka_week{week}_rulespolicy" + (f"_{group}" if group else "") + (f"_{ctype}" if ctype else ""))
+    # --retry-failed keeps the good tasks of an earlier run (same variant order,
+    # same seeds) and generates only failed or missing ones. Older files hold
+    # one "task" per variant: that becomes day 1.
     prev = json.load(open(stem + ".json")) if retry_failed and os.path.exists(stem + ".json") else []
     items = []
     for i, v in enumerate(variants, 1):
         level = v["personalization_level"] or v["onboarding_stage"]
-        if i <= len(prev) and not _failed(prev[i - 1]["task"]):
-            items.append(prev[i - 1])
-            continue
-        print(f"[{i}/{len(variants)}] {v['group']} / {v['content_type']} / {level}", flush=True)
-        try:
-            if v["content_type"] == "E":
-                task = _exercise(v, seed=i)
-            elif v["content_type"] == "K":
-                task = _knowledge(v, _retrieve_chunks(v["rag_query"], client_id))
-            else:
-                task = _activity(v)
-        except Exception as e:
-            task = {"error": str(e)}
+        p = prev[i - 1] if i <= len(prev) else {}
+        old = p.get("tasks") or ([p["task"]] if "task" in p else [])
+        chunks = None
+        tasks = []
+        for k in range(TASKS_PER_VARIANT):
+            if k < len(old) and not _failed(old[k]):
+                tasks.append(old[k])
+                continue
+            print(f"[{i}/{len(variants)}] {v['group']} / {v['content_type']} / {level} / day {k + 1}", flush=True)
+            if v["content_type"] == "K" and chunks is None:
+                chunks = _retrieve_chunks(v["rag_query"], client_id)
+            tasks.append(_task(v, i, k, chunks, tasks))
         items.append({"group": v["group"], "content_type": v["content_type"], "level": level,
-                      "week_number": week, "week_topic": v["prompt_topic"], "task": task})
-        json.dump(items, open(stem + ".json", "w"), ensure_ascii=False, indent=1)  # save as we go
-    json.dump(items, open(stem + ".json", "w"), ensure_ascii=False, indent=1)  # in case the tail was skipped tasks
+                      "week_number": week, "week_topic": v["prompt_topic"], "tasks": tasks})
+        json.dump(items + prev[i:], open(stem + ".json", "w"), ensure_ascii=False, indent=1)  # save as we go
+    json.dump(items, open(stem + ".json", "w"), ensure_ascii=False, indent=1)
     _write_excel(items, stem + ".xlsx")
-    bad = sum(1 for it in items if _failed(it["task"]))
-    print(f"Done: {len(items)} tasks, {bad} failed -> {stem}.json / .xlsx")
+    bad = sum(1 for it in items for t in it["tasks"] if _failed(t))
+    print(f"Done: {len(items)} variants x {TASKS_PER_VARIANT} tasks, {bad} failed -> {stem}.json / .xlsx")
+    if do_save:
+        save(items)
 
 
 if __name__ == "__main__":
@@ -267,6 +329,9 @@ if __name__ == "__main__":
     p.add_argument("--week", type=int, required=True)
     p.add_argument("--group")
     p.add_argument("--type", dest="ctype", choices=["E", "K", "A"])
-    p.add_argument("--retry-failed", action="store_true", help="redo only the failed tasks of the existing output")
+    p.add_argument("--retry-failed", action="store_true", help="keep good tasks of the existing output, redo the rest")
+    p.add_argument("--save", action="store_true", help="write finished variants to content_materials (pending review)")
     a = p.parse_args()
-    main(a.week, a.group, a.ctype, retry_failed=a.retry_failed)
+    if a.save and (a.group or a.ctype):
+        p.error("--save needs the whole week (no --group/--type)")
+    main(a.week, a.group, a.ctype, retry_failed=a.retry_failed, do_save=a.save)

@@ -179,38 +179,39 @@ A items are a one-week habit task with a daily breakdown.
 }
 ```
 
-## 7. Gap vs the RulesPolicy EKA schema
+## 7. RulesPolicy format (from week 48, 2026-11-26)
 
-Our content doesn't follow the RulesPolicy "Task Generation Engine" format yet. 6 schema fields have no equivalent, and the mandatory `stop_conditions[]` is a sentence inside `general_safety_note`, not a list.
+From week 48, generated content follows the RulesPolicy "Task Generation Engine"
+prompt (`MyHeartCoach_RulesPolicyTables_v2.xlsx`, Prompt tab). Sections 4–6 describe the
+older format, which week 42 (the only approved week so far) still uses. A RulesPolicy
+item's `content` is:
 
-| Type | RulesPolicy field | Nutribot field today | Status |
-| --- | --- | --- | --- |
-| All | `type` | `content_type` | Match |
-| All | `title` | `title` | Match |
-| E | `description` | `framing` | Renamed |
-| E | `exercise_type` | `catalog_highlights[].type` | Per exercise, not per item |
-| E | `intensity` | `catalog_highlights[].intensity_tier` | Per exercise, not per item |
-| E | `duration` | `catalog_highlights[].video_duration` | Video length, not session length |
-| E | `frequency` | — | Missing |
-| E | `instructions[]` | — | Missing |
-| E | `stop_conditions[]` (mandatory) | inside `general_safety_note` (string) | Not a list |
-| E | `safety_note` (mandatory) | `general_safety_note` | Renamed |
-| E | `progression` | — | Missing |
-| E | (video link) | `catalog_highlights[].video_url` | Added |
-| K | `topic` | `topic` (slug) + `topic_summary` | Partial |
-| K | `key_points[]` (max 3) | `learning_points[]` (6 objects) | Too many, different shape |
-| K | `actionable_tip` | `key_takeaway` | Closest match |
-| K | `warning_signs` | — | Missing |
-| A | `suggested_activity` | `task_name` + `description` | Split |
-| A | `frequency` | — | Missing (`weekly_goal` is a target, not a frequency) |
-| A | `reminder_or_nudge` | `micro_actions[]` | Partial |
-| A | `adaptation_tip` | — | Missing |
+```json
+{"format": "rulespolicy", "tasks": [ /* 7 tasks, one per weekday, Mon first */ ]}
+```
 
-Fields we add that the schema doesn't have: `malaysian_context`, `local_context`, `tracking_method`, `self_monitoring_prompts`, `success_looks_like`.
+Each task is exactly the prompt's JSON for its type. Exercise tasks add
+`contraindications` (EKA schema tab) and `video_url` (from the approved catalog).
+Every exercise is one catalog video. Its `exercise_type`, `intensity`, `duration`,
+`frequency` and video come from the catalog in code, capped by the level's rules.
+
+| Type | Fields |
+| --- | --- |
+| Exercise | `type`, `title`, `description`, `exercise_type`, `intensity`, `duration`, `frequency`, `instructions[]`, `stop_conditions[]`, `contraindications[]`, `safety_note`, `progression`, `video_url` |
+| Knowledge | `type`, `title`, `topic`, `key_points[]` (max 3), `actionable_tip`, `warning_signs` |
+| Activity | `type`, `title`, `suggested_activity`, `frequency`, `reminder_or_nudge`, `adaptation_tip` |
+
+Per-user sets in MHC's tables (`scripts/push_mhc_user_eka.py`) only ever use approved
+RulesPolicy content, and fold the fields into MHC's columns:
+- `knowledge_articles.content`: key points, `Tip:`, `Warning signs:`.
+- `exercises.content`: description, steps, how often, stop conditions, contraindications,
+  safety note, progression.
+- `activities.title`: `title: suggested_activity`. `activities` has no body column, so
+  `frequency`, `reminder_or_nudge` and `adaptation_tip` aren't shown yet.
 
 ## 8. Open questions for the MHC team
 
-1. Should Nutribot switch `content` to the RulesPolicy schema shape, or will the app map today's fields? Switching changes generation for the coming weeks; mapping needs no change on our side.
+1. ~~Switch `content` to the RulesPolicy shape?~~ Done from week 48 (§7). New question: can `activities` get a `content` column (like `exercises` on 2026-11-18) for `frequency`, `reminder_or_nudge` and `adaptation_tip`?
 2. Will the app store the item `id` against its own completion logs (`user_exercise_logs` and the others), so finished tasks drop off the list?
 3. Is phone number the right key long term, or will MHC send a stable user id?
 4. How often will the app call: once per user per day, or on every screen open?

@@ -18,7 +18,9 @@ What it does each Monday:
      deleted — see database.cleanup_expired_eka_materials() — so a week
      rolling off is archived, never silently lost.
   2. Checks if content for THIS week already exists (idempotent — won't regenerate unless --force)
-  3. Generates all E/K/A items across every group (4-week topic rotation)
+  3. Generates all E/K/A items across every group (4-week topic rotation) in the
+     RulesPolicy "Task Generation Engine" format, 7 daily tasks per group x level
+     (scripts/generate_rulespolicy_eka.py)
   4. Saves to DB (is_active=False pending admin review — nothing here reaches a patient
      until a human calls POST /content/materials/{id}/approve)
   5. Exports Excel to materials/ for the design team, and is browsable at
@@ -92,13 +94,14 @@ def run(dry_run: bool = False, force: bool = False, iso_week: int = None, client
         return
 
     # Step 3: generate
-    from generate_weekly_eka import generate_weekly_eka
-    generate_weekly_eka(
-        iso_week=iso_week,
-        client_id=client_id,
-        dry_run=dry_run,
-        force=force,
-    )
+    # RulesPolicy "Task Generation Engine" format since 2026-11-26 (what My Heart
+    # Coach gets); generate_weekly_eka.py now only supplies the weekly topics.
+    if dry_run:
+        print(f"  [DRY RUN] Would generate week {iso_week} in RulesPolicy format")
+        return
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from generate_rulespolicy_eka import main as generate_rulespolicy
+    generate_rulespolicy(iso_week, client_id=client_id, retry_failed=not force, do_save=True)
 
     if not dry_run:
         import database as db_module

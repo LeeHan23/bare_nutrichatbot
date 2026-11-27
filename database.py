@@ -757,6 +757,8 @@ def upsert_eka_material(
     if existing and not force:
         return existing
     if existing and force:
+        if existing.raw_tips != raw_content:
+            existing.is_active = False  # new text has not been reviewed
         existing.raw_tips = raw_content
         existing.title = title
         existing.condition_tags = condition_tags

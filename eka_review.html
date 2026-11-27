@@ -680,6 +680,28 @@
   function isLearningPointList(arr) {
     return arr.length > 0 && typeof arr[0] === "object" && arr[0] !== null && !Array.isArray(arr[0]) && ("point" in arr[0]);
   }
+  // RulesPolicy weeks: raw_tips = {format, tasks: [one task per weekday]}
+  function isTaskList(arr) {
+    return arr.length > 0 && typeof arr[0] === "object" && arr[0] !== null && !Array.isArray(arr[0]) && ["exercise", "knowledge", "activity"].indexOf(arr[0].type) >= 0;
+  }
+  function renderTasks(arr) {
+    var box = el("div", { class: "lp-list" });
+    arr.forEach(function (t, i) {
+      var rest = Object.assign({}, t); delete rest.type; delete rest.title;
+      box.appendChild(el("div", { class: "lp" }, [el("div", { class: "lp-point", text: "Day " + (i + 1) + ": " + (t.title || "") }), renderCardBody(rest)]));
+    });
+    return box;
+  }
+  function buildTasksEditor(arr) {
+    var box = el("div", { class: "lp-list" });
+    var forms = arr.map(function (t, i) {
+      var rest = Object.assign({}, t); delete rest.type;
+      var f = buildEditForm(rest);
+      box.appendChild(el("div", { class: "lp lp-edit" }, [el("div", { class: "lp-point", text: "Day " + (i + 1) }), f.el]));
+      return function () { return Object.assign({ type: t.type }, f.collect()); };
+    });
+    return { el: box, collect: function () { return forms.map(function (fn) { return fn(); }); } };
+  }
   function isCatalogHighlightList(arr) {
     return arr.length > 0 && typeof arr[0] === "object" && arr[0] !== null && !Array.isArray(arr[0]) && ("why_it_helps" in arr[0]);
   }
@@ -738,6 +760,7 @@
     if (Array.isArray(value)) {
       if (isLearningPointList(value)) return renderLearningPoints(value);
       if (isCatalogHighlightList(value)) return renderCatalogHighlights(value);
+      if (isTaskList(value)) return renderTasks(value);
       var listTag = value.length > 1 ? "ol" : "ul";
       var list = el(listTag, { class: listTag === "ol" ? "steps" : "bullets" });
       value.forEach(function (v) { list.appendChild(el("li", { text: typeof v === "string" ? v : JSON.stringify(v) })); });
@@ -812,6 +835,7 @@
     if (Array.isArray(value)) {
       if (isLearningPointList(value)) return buildLearningPointsEditor(value);
       if (isCatalogHighlightList(value)) return buildCatalogHighlightsEditor(value);
+      if (isTaskList(value)) return buildTasksEditor(value);
       var ta = makeTextarea("edit-textarea", value.map(function (v) { return typeof v === "string" ? v : JSON.stringify(v); }).join("\n"), Math.max(2, value.length));
       return { el: ta, collect: function () { return ta.value.split("\n").map(function (s) { return s.trim(); }).filter(Boolean); } };
     }

@@ -1,15 +1,20 @@
 """
 Write each My Heart Coach user their own weekday EKA sets (MHC staging DB),
-built from Nutribot's approved EKA content for their conditions + level.
+built from Nutribot's approved RulesPolicy-format EKA content (the "Task
+Generation Engine" prompt, scripts/generate_rulespolicy_eka.py) for their
+conditions + level. Approved content in the older format is never pushed: until
+a RulesPolicy week is approved, users keep the sets they already have.
 Follows myheart-content-schema.html ("Per-user EKA"): one eka_sets row per
 user per weekday (risk_level NULL), items copied per set, BM in the rows,
 English in content_item_translations, one content_items row per real piece
 of content reused across users.
 
-Per user per weekday (max 3 of each, rotating across their condition groups):
-  knowledge  = that day's learning point of each matched K item (Sun = key takeaway)
-  activities = that day's micro-action of each matched A item (Sat/Sun = weekend)
-  exercises  = catalog exercises from matched E items + level-allowed catalog picks
+Per user per weekday, from each matched (group, level) row's 7 daily tasks:
+  knowledge  = that day's K task of each group (max 3): key points, tip, warning signs
+  activities = that day's A task of each group (max 3): title + suggested activity
+               (MHC's activities table has no body column for frequency/nudge/adaptation)
+  exercises  = 3 E tasks, that day's first: catalog video + instructions, stop
+               conditions, contraindications, safety note, progression
 
     python scripts/push_mhc_user_eka.py                 # dry run: translate + preview only
     python scripts/push_mhc_user_eka.py --apply         # create/update in MHC staging (cron: daily)
@@ -39,9 +44,9 @@ load_dotenv(os.path.join(ROOT, ".env"))
 import database as db
 import myheart_db
 from content_api_router import _feed
-from exercise_lookup import list_all, pick_level_exercises
+from exercise_lookup import list_all
 from generate_content import conditions_to_groups
-from sample_rulespolicy_week import _loops
+from generate_rulespolicy_eka import FORMAT, _loops
 
 DAYS = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"]
 PER_DAY = 3
@@ -57,77 +62,71 @@ def _clean(s, limit=None):
     return s[:limit] if limit else s
 
 
-def _strip_week(title):
-    return re.sub(r"^Week \d+\s*[—-]\s*", "", title or "")
-
-
-def _rotate(items, d):
-    """Up to PER_DAY items for weekday index d, rotating so every item shows during the week."""
-    n = len(items)
-    return [items[(d + j) % n] for j in range(min(PER_DAY, n))]
-
-
 # ---------------------------------------------------------------------------
 # Plan: what each user gets, in English
 # ---------------------------------------------------------------------------
 
-def _knowledge_piece(item, d):
-    c, mid = item["content"], item["id"]
-    pts = c.get("learning_points") or []
-    if d < 6 and pts:
-        p = pts[d % len(pts)]
-        return {"key": f"k{mid}:{d % len(pts)}", "type": "KNOWLEDGE",
-                "en": {"title": p.get("point"), "content": f"{p.get('explanation', '')}\n\n{p.get('why_it_matters', '')}"}}
-    return {"key": f"k{mid}:takeaway", "type": "KNOWLEDGE",
-            "en": {"title": f"Key takeaway: {_strip_week(item['title'])}",
-                   "content": f"{c.get('key_takeaway', '')}\n\n{c.get('local_context', '')}"}}
+def _bullets(xs):
+    return "\n".join(f"\u2022 {x}" for x in xs or [] if x)
 
 
-def _activity_piece(item, d):
-    c, mid = item["content"], item["id"]
-    acts = c.get("micro_actions") or c.get("instructions") or [c.get("description", "")]
-    i = min(d, 5) % len(acts)
-    action = acts[i].split(":", 1)[1].strip() if re.match(r"^\w+:", acts[i]) else acts[i]
-    return {"key": f"a{mid}:{i}", "type": "ACTIVITY",
-            "en": {"title": f"{c.get('task_name') or _strip_week(item['title'])}: {action}"}}
+def _knowledge_piece(m, i):
+    t = m["content"]["tasks"][i]
+    body = "\n\n".join(x for x in (_bullets(t.get("key_points")),
+                                    t.get("actionable_tip") and f"Tip: {t['actionable_tip']}",
+                                    t.get("warning_signs") and f"Warning signs: {t['warning_signs']}") if x)
+    return {"key": f"k{m['id']}:{i}", "type": "KNOWLEDGE", "en": {"title": t.get("title"), "content": body}}
 
 
-def _exercise_pool(user_id, level, e_items):
-    """Catalog rows: the E items' own highlights first, then level-allowed picks."""
+def _activity_piece(m, i):
+    t = m["content"]["tasks"][i]
+    return {"key": f"a{m['id']}:{i}", "type": "ACTIVITY",
+            "en": {"title": f"{t.get('title')}: {t.get('suggested_activity')}"}}
+
+
+def _exercise_piece(m, i, allowed):
+    """None when the catalog no longer allows this exercise at the user's level
+    (approved text can't override the level rules)."""
+    t = m["content"]["tasks"][i]
+    v = allowed.get((t.get("title"), t.get("intensity"), t.get("exercise_type")))
+    if not v:
+        return None
+    body = "\n\n".join(x for x in (
+        t.get("description"),
+        t.get("instructions") and "How to do it:\n" + "\n".join(f"{n}. {s}" for n, s in enumerate(t["instructions"], 1)),
+        t.get("frequency") and f"How often: {t['frequency']}",
+        t.get("stop_conditions") and "Stop immediately if:\n" + _bullets(t["stop_conditions"]),
+        t.get("contraindications") and "Do not do this exercise if:\n" + _bullets(t["contraindications"]),
+        t.get("safety_note") and f"Safety: {t['safety_note']}",
+        t.get("progression") and f"Progression: {t['progression']}") if x)
+    mm, ss = (v.get("video_duration") or "0:00").split(":")
+    secs = (int(mm) * 60 + int(ss)) * (_loops(v.get("min_loop"), first=True) or 1)
+    return {"key": f"e{m['id']}:{i}", "type": "EXERCISE", "title": _clean(v["exercise_title"], 255),
+            "video_url": v.get("youtube_link"), "duration_minutes": min(255, max(1, math.ceil(secs / 60))),
+            "difficulty": DIFFICULTY.get(v.get("intensity_tier")), "en": {"content": body}}
+
+
+def _allowed_exercises(level):
     import taxonomy
     from exercise_lookup import _parse_allowed_levels
     rules = (taxonomy.LEVEL_EKA_CONSTRAINTS.get(level) or taxonomy.OB_EKA_CONSTRAINTS[level])["exercise"]
     catalog_level = "L2" if level.startswith("OB") else level
-    # Approved highlights can still break the level rules (week 42 gave L3 a
-    # Moderate cool-down), so every exercise is re-checked here.
-    by_key = {(v["exercise_title"], v.get("intensity_tier"), v.get("type")): v
-              for v in list_all()
-              if v.get("approved", True) and catalog_level in _parse_allowed_levels(v.get("allowed_level"))
-              and v.get("type") in rules["types"] and v.get("intensity_tier") in rules["intensity"]}
-    pool, seen = [], set()
-    highlights = [h for it in e_items for h in it["content"].get("catalog_highlights") or []]
-    for h in highlights:
-        v = by_key.get((h.get("title"), h.get("intensity_tier"), h.get("type")))
-        if v and v["exercise_title"] not in seen:
-            seen.add(v["exercise_title"])
-            pool.append(v)
-    for v in pick_level_exercises(level, seed=user_id, n=8):
-        if len(pool) >= 9:
-            break
-        if v["exercise_title"] not in seen:
-            seen.add(v["exercise_title"])
-            pool.append(v)
-    return pool
+    return {(v["exercise_title"], v.get("intensity_tier"), v.get("type")): v for v in list_all()
+            if v.get("approved", True) and catalog_level in _parse_allowed_levels(v.get("allowed_level"))
+            and v.get("type") in rules["types"] and v.get("intensity_tier") in rules["intensity"]}
 
 
-def _exercise_piece(v):
-    m, s = (v.get("video_duration") or "0:00").split(":")
-    secs = (int(m) * 60 + int(s)) * (_loops(v.get("min_loop"), first=True) or 1)
-    return {"key": f"ex:{v['exercise_title']}", "type": "EXERCISE",
-            "title": _clean(v["exercise_title"], 255), "video_url": v.get("youtube_link"),
-            "duration_minutes": min(255, max(1, math.ceil(secs / 60))),
-            "difficulty": DIFFICULTY.get(v.get("intensity_tier")),
-            "bm_content": _clean(v.get("explanation")) or None}
+def _day_slots(mats, d, k):
+    """(row, task index) for weekday d: that day's task of every row first, then
+    the following days', up to k distinct."""
+    out, seen = [], set()
+    for j in range(7):
+        for m in mats:
+            i = (d + j) % len(m["content"]["tasks"])
+            if (m["id"], i) not in seen:
+                seen.add((m["id"], i))
+                out.append((m, i))
+    return out[:k]
 
 
 def build_plan(session):
@@ -135,7 +134,7 @@ def build_plan(session):
     with conn, conn.cursor() as cur:
         cur.execute("SELECT id, phone_no FROM users WHERE phone_no IS NOT NULL AND phone_no <> ''")
         users = cur.fetchall()
-    plan, week = [], None
+    plan, week, skipped = [], None, 0
     for user_id, phone in users:
         p = myheart_db.get_myheart_profile(phone)
         level = p and (p["personalization_level"] or p["onboarding_stage"])
@@ -144,17 +143,23 @@ def build_plan(session):
         groups = conditions_to_groups(p["condition"])
         f = _feed(session, groups, None, True, p["personalization_level"], p["onboarding_stage"])
         week = f["week_number"]
-        feed = f["feed"]
-        pool = _exercise_pool(user_id, level, feed["E"])
+        feed = {t: [m for m in ms if isinstance(m["content"], dict) and m["content"].get("format") == FORMAT
+                    and m["content"].get("tasks")] for t, ms in f["feed"].items()}
+        if not all(feed.values()):
+            skipped += 1  # no approved RulesPolicy content of every type yet: leave their sets alone
+            continue
+        allowed = _allowed_exercises(level)
         days = {}
         for d, day in enumerate(DAYS):
+            exercises = [e for m, i in _day_slots(feed["E"], d, 7) if (e := _exercise_piece(m, i, allowed))]
             days[day] = {
-                "knowledge": [_knowledge_piece(it, d) for it in _rotate(feed["K"], d)],
-                "activities": [_activity_piece(it, d) for it in _rotate(feed["A"], d)],
-                "exercises": [_exercise_piece(pool[(d * PER_DAY + j) % len(pool)])
-                              for j in range(min(PER_DAY, len(pool)))] if pool else [],
+                "knowledge": [_knowledge_piece(m, i) for m, i in _day_slots(feed["K"], d, PER_DAY)],
+                "activities": [_activity_piece(m, i) for m, i in _day_slots(feed["A"], d, PER_DAY)],
+                "exercises": exercises[:PER_DAY],
             }
         plan.append({"user_id": user_id, "name": p["name"], "level": level, "groups": groups, "days": days})
+    if skipped:
+        print(f"{skipped} users skipped: no approved RulesPolicy E, K and A content for them (week {week})")
     return plan, week
 
 
@@ -183,7 +188,7 @@ def translate(plan):
     todo = {}
     for u in plan:
         for day in u["days"].values():
-            for piece in day["knowledge"] + day["activities"]:
+            for piece in day["knowledge"] + day["activities"] + day["exercises"]:
                 c = cache.get(piece["key"])
                 if not c or c["hash"] != _hash(piece["en"]):
                     todo[piece["key"]] = piece["en"]
@@ -203,40 +208,14 @@ def translate(plan):
                 return True
         return False
 
-    for start in range(0, len(keys), 6):
-        batch = keys[start:start + 6]
+    for start in range(0, len(keys), 3):  # RulesPolicy bodies are long: 6 overran the token limit
+        batch = keys[start:start + 3]
         if not _try(batch):  # a bad batch is usually one awkward piece: retry them one by one
             for k in batch:
                 if not _try([k]):
                     print(f"  translation failed for {k}; it stays untranslated and will be skipped")
         json.dump(cache, open(CACHE_PATH, "w"), ensure_ascii=False, indent=1)
-        print(f"  translated {min(start + 6, len(keys))}/{len(keys)}", flush=True)
-    return cache
-
-
-_EXPLAIN_PROMPT = """Translate this exercise description from Malay into fluent, natural English, as a physiotherapist would write it for a patient. Use complete sentences with "the", "a", "of" and "in" where English needs them. Keep the meaning; add nothing. Reply with the English text only.
-
-Malay: {bm}
-English:"""
-
-
-def translate_explanations(plan, cache):
-    """EN versions of the catalog's BM exercise explanations, cached under "exen:<title>".
-    One plain-text call each: batched JSON came back as broken telegraphic English."""
-    from llm import call_ollama_generate
-    todo = {}
-    for u in plan:
-        for day in u["days"].values():
-            for ex in day["exercises"]:
-                c = cache.get("exen:" + ex["title"])
-                if ex["bm_content"] and (not c or c["hash"] != _hash(ex["bm_content"])):
-                    todo["exen:" + ex["title"]] = ex["bm_content"]
-    for k, bm in todo.items():
-        en = call_ollama_generate(_EXPLAIN_PROMPT.format(bm=bm), 400).strip().strip('"')
-        if en and not re.search(r"\b(pergerakan|melibatkan|badan)\b", en, re.I):  # empty or still Malay: retry next run
-            cache[k] = {"hash": _hash(bm), "en": en}
-    json.dump(cache, open(CACHE_PATH, "w"), ensure_ascii=False, indent=1)
-    print(f"  exercise explanations: {len(todo)} to translate, {sum(1 for k in todo if k in cache)} done")
+        print(f"  translated {min(start + 3, len(keys))}/{len(keys)}", flush=True)
     return cache
 
 
@@ -244,13 +223,12 @@ def translate_explanations(plan, cache):
 # Writes
 # ---------------------------------------------------------------------------
 
-def _sync_exercise_en(cur, cid, en, now):
-    """EN how-to for an EXERCISE item goes in its translation's content column.
-    Left as is when the translation isn't available, so an outage never blanks it."""
-    if en:
-        cur.execute("UPDATE content_item_translations SET content = %s, updated_at = %s "
-                    "WHERE content_item_id = %s AND locale = 'EN' AND NOT (content <=> %s)",
-                    (_clean(en), now, cid, _clean(en)))
+def _sync_en(cur, cid, title, content, now):
+    """Keep an item's EN translation in step with reviewer edits of the source text."""
+    t, c = _clean(title, 255), _clean(content) or None
+    cur.execute("UPDATE content_item_translations SET title = %s, content = %s, updated_at = %s "
+                "WHERE content_item_id = %s AND locale = 'EN' AND NOT (title <=> %s AND content <=> %s)",
+                (t, c, now, cid, t, c))
 
 
 def _content_item(cur, key, ctype, en_title, en_content, item_map, now):
@@ -275,26 +253,24 @@ _TABLES = {  # plan key -> (table, synced columns, log table, log column)
 }
 
 
-def _want(items, cache, cur, item_map, now, with_text=True):
-    """One day's desired column values per table, in display order. Without
-    text, only exercises (catalog titles, no translation needed)."""
-    out = {"exercises": []}
-    if not with_text:
-        items = {**items, "knowledge": [], "activities": []}
-    else:
-        out.update(knowledge=[], activities=[])
+def _want(items, cache, cur, item_map, now):
+    """One day's desired column values per table, in display order."""
+    out = {"knowledge": [], "activities": [], "exercises": []}
     for p in items["knowledge"]:
         bm = cache[p["key"]]["bm"]
         cid = _content_item(cur, p["key"], "KNOWLEDGE", p["en"]["title"], p["en"]["content"], item_map, now)
+        _sync_en(cur, cid, p["en"]["title"], p["en"]["content"], now)
         out["knowledge"].append((_clean(bm["title"], 255), None, _clean(bm["content"]), cid))
     for p in items["activities"]:
         bm = cache[p["key"]]["bm"]
         cid = _content_item(cur, p["key"], "ACTIVITY", p["en"]["title"], None, item_map, now)
+        _sync_en(cur, cid, p["en"]["title"], None, now)
         out["activities"].append((_clean(bm["title"], 255), None, cid))
     for ex in items["exercises"]:
-        cid = _content_item(cur, ex["key"], "EXERCISE", ex["title"], None, item_map, now)
-        _sync_exercise_en(cur, cid, cache.get("exen:" + ex["title"], {}).get("en"), now)
-        out["exercises"].append((ex["title"], ex["bm_content"], ex["duration_minutes"], ex["difficulty"], None, None, None, ex["video_url"], cid))
+        bm = cache[ex["key"]]["bm"]
+        cid = _content_item(cur, ex["key"], "EXERCISE", ex["title"], ex["en"]["content"], item_map, now)
+        _sync_en(cur, cid, ex["title"], ex["en"]["content"], now)
+        out["exercises"].append((ex["title"], _clean(bm["content"]), ex["duration_minutes"], ex["difficulty"], None, None, None, ex["video_url"], cid))
     return out
 
 
@@ -342,13 +318,12 @@ def apply(plan, cache):
             alive = {r[0] for r in cur.fetchall()}
             item_map = {k: v for k, v in item_map.items() if v in alive}
         for u in plan:
-            pieces = [p for d in u["days"].values() for p in d["knowledge"] + d["activities"]]
-            with_text = all(p["key"] in cache for p in pieces)
-            if not with_text:
-                # A translation outage must not shrink sets (and delete logged rows): keep their
-                # articles and activities, but still sync exercises, which carry the level safety.
-                print(f"  user {u['user_id']}: untranslated pieces, articles/activities left as is")
+            pieces = [p for d in u["days"].values() for p in d["knowledge"] + d["activities"] + d["exercises"]]
+            if not all(p["key"] in cache for p in pieces):
+                # A translation outage must not shrink sets (and delete logged rows): leave this user as is.
+                print(f"  user {u['user_id']}: untranslated pieces, sets left as is")
                 skipped += 1
+                continue
             now = int(time.time())
             try:
                 cur.execute("SELECT day_of_week, id FROM eka_sets WHERE user_id = %s", (u["user_id"],))
@@ -361,7 +336,7 @@ def apply(plan, cache):
                                     "VALUES (%s,%s,NULL,%s,%s)", (u["user_id"], day, now, now))
                         sets[day] = cur.lastrowid
                     day_changed = 0
-                    for key, want in _want(items, cache, cur, item_map, now, with_text).items():
+                    for key, want in _want(items, cache, cur, item_map, now).items():
                         c, lost = _sync_table(cur, key, sets[day], want, now)
                         day_changed += c
                         lost_total += lost
@@ -381,7 +356,7 @@ def apply(plan, cache):
                 raise
             finally:
                 json.dump(item_map, open(MAP_PATH, "w"), indent=1)
-    print(f"Own sets: {created} users created, {updated} updated, {unchanged} unchanged, {skipped} with text left as is"
+    print(f"Own sets: {created} users created, {updated} updated, {unchanged} unchanged, {skipped} left as is (untranslated)"
           + (f"; {lost_total} logs removed with surplus rows" if lost_total else ""))
 
 
@@ -401,7 +376,9 @@ def _preview(plan, cache, week):
             days[day] = {
                 "knowledge": [{"bm": cache.get(p["key"], {}).get("bm"), "en": p["en"]} for p in items["knowledge"]],
                 "activities": [{"bm": cache.get(p["key"], {}).get("bm", {}).get("title"), "en": p["en"]["title"]} for p in items["activities"]],
-                "exercises": [{k: e[k] for k in ("title", "duration_minutes", "difficulty", "video_url")} for e in items["exercises"]],
+                "exercises": [{**{k: e[k] for k in ("title", "duration_minutes", "difficulty", "video_url")},
+                               "bm": cache.get(e["key"], {}).get("bm", {}).get("content"), "en": e["en"]["content"]}
+                              for e in items["exercises"]],
             }
         out.append({"user_id": u["user_id"], "name": u["name"], "level": u["level"], "groups": u["groups"], "days": days})
     json.dump({"source_week": week, "users": out}, open(PREVIEW_PATH, "w"), ensure_ascii=False, indent=1)
@@ -418,9 +395,13 @@ if __name__ == "__main__":
     session = db.SessionLocal()
     plan, week = build_plan(session)
     print(f"{len(plan)} users, content from week {week}")
-    cache = translate_explanations(plan, translate(plan))
+    if not plan:
+        print("Nothing to push: MHC sets left as they are.")
+        sys.exit()
+    cache = translate(plan)
     _preview(plan, cache, week)
-    missing = {p["key"] for u in plan for d in u["days"].values() for p in d["knowledge"] + d["activities"] if p["key"] not in cache}
+    missing = {p["key"] for u in plan for d in u["days"].values()
+               for p in d["knowledge"] + d["activities"] + d["exercises"] if p["key"] not in cache}
     print(f"Preview: {PREVIEW_PATH}  ({len(missing)} pieces untranslated)")
     if a.apply:
         apply(plan, cache)
