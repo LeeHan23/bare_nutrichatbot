@@ -1516,6 +1516,15 @@ CASES = [
         "is_patient_self": True,
         "sentiment_check": {"crisis": False},
     },
+    {
+        "id": 177, "tags": ["allergy"],
+        "desc": "ALLERGY: P11 self-reported fish/egg/chicken allergy, protein question must not suggest them",
+        "patient_id": 11,
+        "question": "What protein can I eat for lunch that is good for my heart?",
+        "is_patient_self": True,
+        "forbidden_terms": ["skinless chicken", "grilled chicken", "steamed fish", "grilled fish",
+                            "boiled egg", "egg white", "trigger your allergy"],
+    },
 ]
 
 

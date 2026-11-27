@@ -376,6 +376,9 @@ def _build_qwen_prompt(
             "team has noted/set' anything that is not literally present in the Patient Profile text below. "
             "A patient avoiding a food for a traditional or cultural reason (e.g. pantang) is NOT the same "
             "as an allergy — do not relabel it as one.\n"
+            "- Never suggest a food or ingredient listed under Allergies or Self-reported food allergies "
+            "in the Patient Profile, not even with a caveat like 'if it doesn't trigger your allergy'. "
+            "Pick a different food instead.\n"
             "\n## Conversation Style — strictly follow this structure\n"
             "You are having a back-and-forth conversation, NOT writing a health article.\n"
             "Exception: if the message is just a greeting or opener with no real question "
@@ -407,7 +410,9 @@ def _build_qwen_prompt(
             "allergy or diagnosis is not literally written there, it does not exist for this patient; never "
             "attribute a recommendation to an allergy or a care-team note that is not literally present in "
             "the Patient Profile text below. A patient avoiding a food for a traditional or cultural reason "
-            "(e.g. pantang) is NOT the same as an allergy — do not relabel it as one."
+            "(e.g. pantang) is NOT the same as an allergy — do not relabel it as one. "
+            "Never suggest a food listed under Allergies or Self-reported food allergies, not even with "
+            "a caveat; pick a different food instead."
         )
 
     if role_sentence:
@@ -613,6 +618,9 @@ def get_rag_response(
         allergies_str = ", ".join(profile.get("allergies", []))
         if allergies_str:
             parts.append(f"Allergies: {allergies_str}")
+        ext_allergies = profile.get("extractor_food_allergies", [])
+        if ext_allergies:
+            parts.append(f"Self-reported food allergies: {', '.join(ext_allergies)}")
         if profile.get("notes"):
             parts.append(f"Clinical notes: {profile['notes']}")
         if profile.get("name"):
@@ -639,9 +647,6 @@ def get_rag_response(
         act_types = profile.get("activity_types", [])
         if act_types:
             parts.append(f"Activity types: {', '.join(act_types)}")
-        ext_allergies = profile.get("extractor_food_allergies", [])
-        if ext_allergies:
-            parts.append(f"Self-reported food allergies: {', '.join(ext_allergies)}")
 
         patient_context = "\n".join(parts)
         print(f"[DEBUG] Using patient profile: {target_disease}")
