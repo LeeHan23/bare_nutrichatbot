@@ -132,10 +132,14 @@ def _day_slots(mats, d, k):
 def build_plan(session):
     conn = myheart_db._get_connection()
     with conn, conn.cursor() as cur:
-        cur.execute("SELECT id, phone_no FROM users WHERE phone_no IS NOT NULL AND phone_no <> ''")
-        users = cur.fetchall()
+        # phone_no is encrypted after the MHC cutover: no SQL filtering on it, decrypt here
+        cur.execute("SELECT id, phone_no FROM users WHERE phone_no IS NOT NULL")
+        users = [(uid, myheart_db.decrypt(ph, "users", "phone_no") if ph.startswith("enc:") else ph)
+                 for uid, ph in cur.fetchall()]
     plan, week, skipped = [], None, 0
     for user_id, phone in users:
+        if not phone.strip():
+            continue
         p = myheart_db.get_myheart_profile(phone)
         level = p and (p["personalization_level"] or p["onboarding_stage"])
         if not level:

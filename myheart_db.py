@@ -15,9 +15,16 @@ Fails soft everywhere: an unreachable DB, a missing env var, or no matching
 user must never break a patient-facing chat request — same philosophy as
 extractor failures being swallowed (CLAUDE.md Item 19c). Never writes.
 """
+import base64
+import functools
+import hashlib
+import hmac
 import json
 import logging
 import os
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +36,77 @@ def _phone_variants(phone_number: str) -> tuple[str, str]:
     match either form."""
     bare = phone_number.lstrip("+")
     return ("+" + bare, bare)
+
+
+# ---------------------------------------------------------------------------
+# MHC field encryption enc:v1 (Cham's field-encryption-guide.html, 2026-11-24):
+# AES-256-GCM per column, AAD "<table>.<column>", stored "enc:v1:" +
+# base64(IV 12 | tag 16 | ciphertext). Phone lookups go through
+# users.phone_no_hash = HMAC-SHA256("phone:<E.164>"). Cutover = put both keys
+# in .env and restart; with no keys we read the plain staging DB as before.
+# ---------------------------------------------------------------------------
+_ENC_PREFIX = "enc:v1:"
+
+
+@functools.cache
+def _keys() -> tuple[bytes, bytes] | None:
+    """(FIELD_ENCRYPTION_KEY, BLIND_INDEX_KEY) decoded, or None before cutover."""
+    enc, idx = os.getenv("FIELD_ENCRYPTION_KEY"), os.getenv("BLIND_INDEX_KEY")
+    if not enc and not idx:
+        return None
+    try:
+        keys = tuple(base64.b64decode(k or "", validate=True) for k in (enc, idx))
+    except ValueError:
+        keys = (b"", b"")
+    if any(len(k) != 32 for k in keys):
+        raise RuntimeError("FIELD_ENCRYPTION_KEY and BLIND_INDEX_KEY must both be set, base64 of 32 bytes")
+    return keys
+
+
+def decrypt(stored: str, table: str, column: str) -> str:
+    """enc:v1 value -> plaintext form. Raises naming the column, never the value."""
+    if not stored.startswith(_ENC_PREFIX):
+        raise ValueError(f"{table}.{column}: not an enc:v1 value")
+    keys = _keys()
+    if keys is None:
+        raise RuntimeError(f"{table}.{column}: encrypted value but FIELD_ENCRYPTION_KEY is not set")
+    try:
+        raw = base64.b64decode(stored[len(_ENC_PREFIX):], validate=True)
+        # cryptography wants ciphertext | tag; MHC stores tag first
+        plain = AESGCM(keys[0]).decrypt(raw[:12], raw[28:] + raw[12:28], f"{table}.{column}".encode())
+    except (InvalidTag, ValueError):
+        raise ValueError(f"{table}.{column}: decryption failed (wrong key, wrong column or altered value)") from None
+    return plain.decode("utf-8")
+
+
+def blind_index(kind: str, value: str) -> str:
+    """Lookup hash for users.phone_no_hash / sms_otp.phone_no_hash ("phone") and users.email_hash ("email")."""
+    v = value.strip().lower() if kind == "email" else value.strip()
+    return hmac.new(_keys()[1], f"{kind}:{v}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _decrypt_row(table: str, row: dict | None) -> dict | None:
+    """Decrypt every enc: value in a fetched row in place; plain columns pass through.
+    ponytail: detects by prefix, not by the guide's 166-column list, so the same code reads
+    the plain DB before cutover; it won't flag plaintext left in an encrypted column. Fine
+    while we only read; switch to the column list if we ever write encrypted columns."""
+    if row:
+        for col, v in row.items():
+            if isinstance(v, str) and v.startswith("enc:"):
+                row[col] = decrypt(v, table, col)
+    return row
+
+
+def _phone_where(phone_number: str) -> tuple[str, tuple]:
+    """WHERE clause + params finding a users row by phone number."""
+    if _keys():
+        return "phone_no_hash = %s", (blind_index("phone", "+" + phone_number.strip().lstrip("+")),)
+    return "phone_no IN (%s, %s)", _phone_variants(phone_number)
+
+
+def _yes(v) -> bool:
+    """Yes/No column: tinyint 1 today, the string "1" once decrypted ("0" is truthy)."""
+    return str(v) == "1"
 
 
 def _get_connection():
@@ -60,10 +138,8 @@ def get_myheart_risk_level(phone_number: str | None) -> str | None:
             return None
         with conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT risk_level FROM users WHERE phone_no IN (%s, %s) LIMIT 1",
-                    _phone_variants(phone_number),
-                )
+                where, params = _phone_where(phone_number)
+                cur.execute(f"SELECT risk_level FROM users WHERE {where} LIMIT 1", params)
                 row = cur.fetchone()
                 return row[0] if row else None
     except Exception:
@@ -93,11 +169,11 @@ def get_myheart_onboarding_stage(phone_number: str | None) -> str | None:
             return None
         with conn:
             with conn.cursor() as cur:
+                where, params = _phone_where(phone_number)
                 cur.execute(
                     "SELECT is_goals_completed, is_risk_score_completed, "
-                    "is_medicine_completed, is_medicine_history_completed "
-                    "FROM users WHERE phone_no IN (%s, %s) LIMIT 1",
-                    _phone_variants(phone_number),
+                    f"is_medicine_completed, is_medicine_history_completed FROM users WHERE {where} LIMIT 1",
+                    params,
                 )
                 row = cur.fetchone()
                 return _onboarding_from_flags(*row) if row else None
@@ -216,8 +292,8 @@ def _float(v):
 def build_myheart_profile(user, goals, history, risk, vitals, med_rows) -> dict:
     """Pure mapping of staging rows -> the profile dict rag.get_rag_response()
     consumes (same keys as database.patient_to_profile_dict)."""
-    conditions = [label for col, label in _CONDITION_FLAGS if history and history.get(col)]
-    if risk and risk.get("is_diabetes") and "Diabetes" not in conditions:
+    conditions = [label for col, label in _CONDITION_FLAGS if history and _yes(history.get(col))]
+    if risk and _yes(risk.get("is_diabetes")) and "Diabetes" not in conditions:
         conditions.append("Diabetes")
     if risk and risk.get("recent_heart_attack_date") and "Previous heart attack" not in conditions:
         conditions.append("Previous heart attack")
@@ -284,22 +360,23 @@ def get_myheart_profile(phone_number: str | None) -> dict | None:
 
         with conn:
             with conn.cursor(DictCursor) as cur:
-                cur.execute("SELECT * FROM users WHERE phone_no IN (%s, %s) LIMIT 1", _phone_variants(phone_number))
-                user = cur.fetchone()
+                where, params = _phone_where(phone_number)
+                cur.execute(f"SELECT * FROM users WHERE {where} LIMIT 1", params)
+                user = _decrypt_row("users", cur.fetchone())
                 if not user:
-                    logger.info("[MyHeartDB] no staging user for %s", phone_number)
+                    logger.info("[MyHeartDB] no staging user for this phone number")
                     return None
 
-                def latest(sql):
-                    cur.execute(sql, (user["id"],))
-                    return cur.fetchone()
+                def latest(table, order):
+                    cur.execute(f"SELECT * FROM {table} WHERE user_id = %s ORDER BY {order} DESC LIMIT 1", (user["id"],))
+                    return _decrypt_row(table, cur.fetchone())
 
-                goals = latest("SELECT * FROM goals WHERE user_id = %s ORDER BY updated_at DESC LIMIT 1")
-                history = latest("SELECT * FROM medicine_history WHERE user_id = %s ORDER BY id DESC LIMIT 1")
-                risk = latest("SELECT * FROM risk_score WHERE user_id = %s ORDER BY id DESC LIMIT 1")
-                vitals = latest("SELECT * FROM user_vital_signs WHERE user_id = %s ORDER BY reading_time DESC LIMIT 1")
+                goals = latest("goals", "updated_at")
+                history = latest("medicine_history", "id")
+                risk = latest("risk_score", "id")
+                vitals = latest("user_vital_signs", "reading_time")
                 cur.execute("SELECT medicines, other_medicines FROM medicine WHERE user_id = %s ORDER BY id", (user["id"],))
-                med_rows = cur.fetchall()
+                med_rows = [_decrypt_row("medicine", r) for r in cur.fetchall()]
         return build_myheart_profile(user, goals, history, risk, vitals, med_rows)
     except Exception:
         logger.warning("[MyHeartDB] profile lookup failed", exc_info=True)
@@ -334,6 +411,51 @@ if __name__ == "__main__":
     assert p["activity_types"] == ["light"]
     assert "Primary goal: heart health diet" in p["notes"] and "HDL" not in p["notes"]
     assert "Physical problems" not in p["notes"] and "Total cholesterol: 5.2" in p["notes"]
+    assert build_myheart_profile({}, None, {"is_hbp": "0", "is_diabetes": "1"}, {"is_diabetes": "0"}, None, [])[
+        "condition"] == ["Diabetes"]  # decrypted Yes/No strings: "0" must not count as yes
+
+    # enc:v1 test vectors from Cham's field-encryption-guide.html §8 (test keys, never real data)
+    _saved = {k: os.environ.pop(k, None) for k in ("FIELD_ENCRYPTION_KEY", "BLIND_INDEX_KEY")}
+    os.environ["FIELD_ENCRYPTION_KEY"] = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+    os.environ["BLIND_INDEX_KEY"] = "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8="
+    _keys.cache_clear()
+    for aad, plain, stored in [
+        ("users.full_name", "Ali bin Abu", "enc:v1:AQEBAQEBAQEBAQEBG4UhWM9DNtncp/ZoZ5CfCzavjBUK7AZGlTYS"),
+        ("user_weights.weight_kg", "76.20", "enc:v1:AgICAgICAgICAgIC3iZz4tlKwACShUj28K+RlaweN4mJ"),
+        ("user_vital_signs.hba1c_percent", "6.5", "enc:v1:AwMDAwMDAwMDAwMDgi2ILUQpupXCnxNO6ehnjthlCQ=="),
+        ("user_vital_signs.systolic_mmHg", "120", "enc:v1:BAQEBAQEBAQEBAQEMz3v6vmP/Bjn2hqZdZLnwlW1/g=="),
+        ("medicine_history.is_diabetes", "1", "enc:v1:BQUFBQUFBQUFBQUF3w3HyNr4lie782c77CZ55X0="),
+        ("goals.primary_goals", '["IMPROVE_FITNESS","LOSE_WEIGHT"]',
+         "enc:v1:BgYGBgYGBgYGBgYGPdq54oot0DzAQc53M1bGSmd6pMQp5+LHnjvD9xMtnG5YpkRzCSbXhOmo07NE4jdk+Q=="),
+        ("risk_score.recent_heart_attack_date", "2026-01-31", "enc:v1:BwcHBwcHBwcHBwcHPSFTqrVcTaAuODsJdcLPnD1alGpCP+bZ9aw="),
+        ("user_exercise_logs.other_feedback", "", "enc:v1:CAgICAgICAgICAgIauoulou4XsZnJsPRrzjySA=="),
+    ]:
+        assert decrypt(stored, *aad.split(".")) == plain, aad
+    for bad in (("users", "ic_no"), ("users", "Full_name")):  # wrong AAD must fail
+        try:
+            decrypt("enc:v1:AQEBAQEBAQEBAQEBG4UhWM9DNtncp/ZoZ5CfCzavjBUK7AZGlTYS", *bad)
+            raise AssertionError(f"decrypted with wrong AAD {bad}")
+        except ValueError as e:
+            assert "Ali" not in str(e)
+    assert blind_index("phone", "+60123456789") == "b5e3c2b45784e2f5a0693b631049c66b44239ad71a4f272a8fad2009b0673bde"
+    assert blind_index("email", " Ali@Example.COM ") == "c5e473f5c7bb1794c67dce19564ffd8cd32a740edc3d46cda130cc282939f52b"
+    assert _phone_where("60123456789") == ("phone_no_hash = %s", (blind_index("phone", "+60123456789"),))
+    row = _decrypt_row("users", {"id": 7, "risk_level": "L2", "full_name": "enc:v1:AQEBAQEBAQEBAQEBG4UhWM9DNtncp/ZoZ5CfCzavjBUK7AZGlTYS"})
+    assert row == {"id": 7, "risk_level": "L2", "full_name": "Ali bin Abu"}
+    os.environ["BLIND_INDEX_KEY"] = "c2hvcnQ="  # 5 bytes: must refuse
+    _keys.cache_clear()
+    try:
+        _keys()
+        raise AssertionError("accepted a short key")
+    except RuntimeError:
+        pass
+    for k, v in _saved.items():  # back to the real .env state for the live lookups below
+        os.environ.pop(k, None)
+        if v is not None:
+            os.environ[k] = v
+    _keys.cache_clear()
+    print("OK — enc:v1 test vectors")
+
     print(get_myheart_risk_level("+60000000000"))
     print(get_myheart_onboarding_stage("+60000000000"))
     print("OK — no exception on a non-matching lookup")

@@ -56,6 +56,7 @@ ragas
 deepeval
 ollama
 pymysql
+cryptography  # MHC field encryption enc:v1 (myheart_db.py)
 
 # NOTE: deepeval pulls in packaging>=24, which conflicts with langchain-core
 # 0.1.52's packaging<24 pin above (pip resolver warning, not a runtime break —
