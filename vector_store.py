@@ -613,7 +613,8 @@ def get_retriever(
 
     boosted = TopicBoostedRetriever(
         base_retriever=merged,
-        top_k=5,
+        # RETRIEVAL_TOP_K lets an eval run try 3 chunks (~2 s faster) without a code change.
+        top_k=int(os.getenv("RETRIEVAL_TOP_K", "5")),
         boost_factor=0.5,
         patient_conditions=patient_conditions or [],
         component=component,

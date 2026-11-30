@@ -172,7 +172,28 @@ def fix(answer: str) -> str:
     return _RE.sub(_swap, answer)
 
 
+# Chinese / Japanese characters and full-width punctuation: never valid in an
+# English or Malay reply, so any hit means qwen2.5 drifted language.
+_CJK = re.compile(r"[　-〿぀-ヿ㐀-鿿＀-￯]")
+
+
+def has_cjk(text: str | None) -> bool:
+    return bool(text) and bool(_CJK.search(text))
+
+
+def cut_cjk(text: str) -> str:
+    """Keep only the complete sentences before the first Chinese character."""
+    head = text[: _CJK.search(text).start()] if has_cjk(text) else text
+    end = max(head.rfind("."), head.rfind("!"), head.rfind("?"))
+    return head[: end + 1].strip() if end >= 0 else ""
+
+
 if __name__ == "__main__":
+    teh = ("Teh tarik boleh diminum. Anda perlu memantau cecair. Adakah anda biasa minum "
+           "teh tarik pada masa特定的文化术语需要保持一致，我将直接回答问题：")
+    assert has_cjk(teh) and not has_cjk("Boleh, tapi kurangkan gula. 2-3 cawan?") and not has_cjk(None)
+    assert cut_cjk(teh) == "Teh tarik boleh diminum. Anda perlu memantau cecair.", cut_cjk(teh)
+    assert cut_cjk("我将直接回答问题") == ""
     assert len(PAIRS) == 100, len(PAIRS)
     cases = {
         # Indonesian in, Malaysian out

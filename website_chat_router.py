@@ -5,6 +5,7 @@ import re
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -76,7 +77,11 @@ async def stream_rag_response(
 ):
     """Streams the RAG response using the client's knowledge base."""
     try:
-        response_data = rag.get_rag_response(
+        # In a thread: get_rag_response is blocking (10-25 s), and calling it
+        # directly here froze the event loop, so every other request, the
+        # red-flag emergency reply included, queued behind it (seen 2026-11-27).
+        response_data = await asyncio.to_thread(
+            rag.get_rag_response,
             question=question,
             client_id=client_id,
             chat_session_id=session_id,
@@ -84,9 +89,9 @@ async def stream_rag_response(
             is_patient_self=is_patient_self,
             patient_id=patient_id,
         )
-        for chunk in response_data.get("answer", ""):
-            yield chunk
-            await asyncio.sleep(0.01)
+        # The answer is already complete here; the old 10 ms-per-character
+        # "typing" loop added ~5-9 s on a normal reply before the app had it all.
+        yield response_data.get("answer", "")
         meta = {
             k: response_data[k]
             for k in ("exercise_video", "image_url")
@@ -166,6 +171,10 @@ async def _run_extractor_background(
     message and persist via the PatientStore. Runs after the response is sent
     so it adds zero user-facing latency.
     """
+    # The 4-minute keepalive "ping" has nothing to extract, and each extractor
+    # call evicts Ollama's cached prompt prefix for the next real patient.
+    if session_id == "keepalive":
+        return
     try:
         loop = asyncio.get_event_loop()
         new_fields = await loop.run_in_executor(
@@ -225,15 +234,18 @@ async def get_chat_response(
         return StreamingResponse(emergency_stream(), media_type="text/event-stream")
     # -----------------------------------------
 
+    # The extractor runs only after the reply has been sent. Running it alongside
+    # generation made the two share qwen2.5:32b, so every reply re-read its whole
+    # prompt (~16 s instead of ~7 s, measured 2026-11-27).
+    extractor = None
     if request.patient_id is not None and resolved_profile is not None:
         asyncio.create_task(_record_first_chat(request.patient_id))
-        asyncio.create_task(
-            _run_extractor_background(
-                patient_id=request.patient_id,
-                message=request.question,
-                current_profile=resolved_profile,
-                session_id=request.session_id,
-            )
+        extractor = BackgroundTask(
+            _run_extractor_background,
+            patient_id=request.patient_id,
+            message=request.question,
+            current_profile=resolved_profile,
+            session_id=request.session_id,
         )
 
     return StreamingResponse(
@@ -246,6 +258,7 @@ async def get_chat_response(
             patient_id=request.patient_id,
         ),
         media_type="text/event-stream",
+        background=extractor,
     )
 
 
@@ -278,14 +291,6 @@ async def get_chat_response_sync(
 
     if request.patient_id is not None and resolved_profile is not None:
         asyncio.create_task(_record_first_chat(request.patient_id))
-        asyncio.create_task(
-            _run_extractor_background(
-                patient_id=request.patient_id,
-                message=request.question,
-                current_profile=resolved_profile,
-                session_id=request.session_id,
-            )
-        )
 
     full_response = ""
     async for chunk in stream_rag_response(
@@ -297,6 +302,17 @@ async def get_chat_response_sync(
         patient_id=request.patient_id,
     ):
         full_response += chunk
+
+    # After generation, same reason as /get_response.
+    if request.patient_id is not None and resolved_profile is not None:
+        asyncio.create_task(
+            _run_extractor_background(
+                patient_id=request.patient_id,
+                message=request.question,
+                current_profile=resolved_profile,
+                session_id=request.session_id,
+            )
+        )
 
     answer, meta = _split_meta(full_response)
     return {"answer": answer, "session_id": request.session_id, **meta}
