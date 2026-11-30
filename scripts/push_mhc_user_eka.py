@@ -11,8 +11,9 @@ of content reused across users.
 
 Per user per weekday, from each matched (group, level) row's 7 daily tasks:
   knowledge  = that day's K task of each group (max 3): key points, tip, warning signs
-  activities = that day's A task of each group (max 3): title + suggested activity
-               (MHC's activities table has no body column for frequency/nudge/adaptation)
+  activities = that day's A task of each group (max 3): title + suggested activity; how
+               often, reminder and adaptation tip go in the EN translation's content
+               (MHC's activities table has no body column yet)
   exercises  = 3 E tasks, that day's first: catalog video + instructions, stop
                conditions, contraindications, safety note, progression
 
@@ -81,7 +82,14 @@ def _knowledge_piece(m, i):
 def _activity_piece(m, i):
     t = m["content"]["tasks"][i]
     return {"key": f"a{m['id']}:{i}", "type": "ACTIVITY",
-            "en": {"title": f"{t.get('title')}: {t.get('suggested_activity')}"}}
+            "en": {"title": f"{t.get('title')}: {t.get('suggested_activity')}", "content": _activity_body(t)}}
+
+
+def _activity_body(t):
+    return "\n\n".join(x for x in (t.get("suggested_activity"),
+                                    t.get("frequency") and f"How often: {t['frequency']}",
+                                    t.get("reminder_or_nudge") and f"Reminder: {t['reminder_or_nudge']}",
+                                    t.get("adaptation_tip") and f"If it's hard: {t['adaptation_tip']}") if x)
 
 
 def _exercise_piece(m, i, allowed):
@@ -267,8 +275,8 @@ def _want(items, cache, cur, item_map, now):
         out["knowledge"].append((_clean(bm["title"], 255), None, _clean(bm["content"]), cid))
     for p in items["activities"]:
         bm = cache[p["key"]]["bm"]
-        cid = _content_item(cur, p["key"], "ACTIVITY", p["en"]["title"], None, item_map, now)
-        _sync_en(cur, cid, p["en"]["title"], None, now)
+        cid = _content_item(cur, p["key"], "ACTIVITY", p["en"]["title"], p["en"]["content"], item_map, now)
+        _sync_en(cur, cid, p["en"]["title"], p["en"]["content"], now)
         out["activities"].append((_clean(bm["title"], 255), None, cid))
     for ex in items["exercises"]:
         bm = cache[ex["key"]]["bm"]
@@ -379,7 +387,7 @@ def _preview(plan, cache, week):
         for day, items in u["days"].items():
             days[day] = {
                 "knowledge": [{"bm": cache.get(p["key"], {}).get("bm"), "en": p["en"]} for p in items["knowledge"]],
-                "activities": [{"bm": cache.get(p["key"], {}).get("bm", {}).get("title"), "en": p["en"]["title"]} for p in items["activities"]],
+                "activities": [{"bm": cache.get(p["key"], {}).get("bm", {}).get("title"), "en": p["en"]} for p in items["activities"]],
                 "exercises": [{**{k: e[k] for k in ("title", "duration_minutes", "difficulty", "video_url")},
                                "bm": cache.get(e["key"], {}).get("bm", {}).get("content"), "en": e["en"]["content"]}
                               for e in items["exercises"]],

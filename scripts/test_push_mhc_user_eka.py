@@ -24,6 +24,9 @@ assert len(p._day_slots([_mat(1, 2)], 0, 3)) == 2
 k = p._knowledge_piece(_mat(5, 7, key_points=["a", "b"], actionable_tip="tip", warning_signs="ws"), 2)
 assert k["key"] == "k5:2" and k["en"]["content"] == "• a\n• b\n\nTip: tip\n\nWarning signs: ws"
 
+a = p._activity_piece(_mat(6, 7, suggested_activity="walk", frequency="daily", reminder_or_nudge="go", adaptation_tip="sit"), 1)
+assert a["en"]["content"] == "walk\n\nHow often: daily\n\nReminder: go\n\nIf it's hard: sit"
+
 # An exercise the catalog no longer allows at the user's level is dropped.
 ex = _mat(9, 7, intensity="Moderate", exercise_type="Cooling Down", stop_conditions=["chest pain"],
           instructions=["sit"], safety_note="breathe", progression="Not allowed at this level.")

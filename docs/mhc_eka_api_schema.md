@@ -206,8 +206,10 @@ RulesPolicy content, and fold the fields into MHC's columns:
 - `knowledge_articles.content`: key points, `Tip:`, `Warning signs:`.
 - `exercises.content`: description, steps, how often, stop conditions, contraindications,
   safety note, progression.
-- `activities.title`: `title: suggested_activity`. `activities` has no body column, so
-  `frequency`, `reminder_or_nudge` and `adaptation_tip` aren't shown yet.
+- `activities.title`: `title: suggested_activity`. `activities` has no body column yet, so
+  the body (suggested activity, `How often:`, `Reminder:`, `If it's hard:`) is in English
+  only, in the activity's `content_item_translations.content` (locale `EN`, filled since
+  2026-11-29). The BM body is translated and ready for an `activities.content` column.
 
 ## 8. Open questions for the MHC team
 
