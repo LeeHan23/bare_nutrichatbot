@@ -139,6 +139,12 @@ body::before{content:'';position:fixed;inset:0;background-image:radial-gradient(
 .wf-point{font-family:system-ui,sans-serif;font-size:.85rem;line-height:1.6;margin-bottom:8px}
 .wf-why{color:var(--muted);font-size:.78rem;font-style:italic}
 .wf-sub{font-family:system-ui,sans-serif;font-size:.8rem;color:var(--muted);margin-top:8px;line-height:1.5}
+.wf-day{border-top:1px solid var(--border);padding:8px 0}
+.wf-day summary{cursor:pointer;font-family:system-ui,sans-serif;font-size:.86rem;font-weight:600;list-style-position:outside}
+.wf-day summary .wf-dn{display:inline-block;min-width:92px;color:var(--muted);font-weight:700;font-size:.72rem;text-transform:uppercase;letter-spacing:.06em}
+.wf-day.today summary .wf-dn{color:var(--g700)}
+.wf-day .wf-body{padding:8px 0 4px}
+.wf-day a{color:var(--g700);font-weight:600}
 .wf-take{font-family:system-ui,sans-serif;font-size:.84rem;background:var(--g100);border:1px solid var(--g200);border-radius:8px;padding:10px 13px;margin-top:8px;line-height:1.5}
 .sbo-mask{display:none;position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:199}
 .sbtog{display:none;position:fixed;bottom:74px;right:18px;width:42px;height:42px;background:var(--g700);color:#fff;border:none;border-radius:50%;box-shadow:0 4px 16px rgba(26,107,69,.4);cursor:pointer;z-index:100;align-items:center;justify-content:center;transition:all .18s}
@@ -186,6 +192,11 @@ body::before{content:'';position:fixed;inset:0;background-image:radial-gradient(
   </div>
   <h2 style="font-size:1.3rem;font-weight:700;letter-spacing:-.02em;margin-bottom:6px">Welcome</h2>
   <p style="font-family:system-ui,sans-serif;font-size:.85rem;color:var(--muted);margin-bottom:26px;line-height:1.5">Enter your full name to access your personalised nutrition plan.</p>
+  <div class="field" id="tpf" style="display:none">
+    <label class="fl" for="tp">Test patient</label>
+    <select id="tp" onchange="pickTest(this.value)" style="width:100%;padding:12px 15px;border:1.5px solid var(--border);border-radius:var(--rsm);font-family:system-ui,sans-serif;font-size:.95rem;color:var(--ink);background:var(--warm)"><option value="">Choose a test patient…</option></select>
+    <div class="fhint">Or type a name below.</div>
+  </div>
   <div class="field">
     <label class="fl">Full name as per MyKad</label>
     <input id="ln" type="text" placeholder="e.g. Ahmad Fadzillah bin Roslan" autocomplete="name" onkeydown="if(event.key==='Enter')doLogin()">
@@ -292,7 +303,7 @@ var META_MARKER='\n\n[[NUTRIBOT_META]]';
 (function(){
   var p=new URLSearchParams(location.search);
   var k=p.get('key')||p.get('api_key');
-  if(k){KEY=k;document.getElementById('cb').classList.add('show');document.querySelector('.sitebar').hidden=false;document.body.classList.add('sb-on');}
+  if(k){KEY=k;document.getElementById('cb').classList.add('show');document.querySelector('.sitebar').hidden=false;document.body.classList.add('sb-on');loadTestPatients();}
   else{document.getElementById('kr').classList.add('show');}
   document.getElementById('ln').focus();
 })();
@@ -305,6 +316,28 @@ function showScr(id){
 }
 function setSt(id,msg,t){var e=document.getElementById(id);e.textContent=msg;e.className='st '+(t||'');}
 function clrSt(id){setSt(id,'','');}
+async function loadTestPatients(){
+  try{
+    var r=await fetch('/patient/list',{headers:{'X-API-Key':KEY}});if(!r.ok)return;
+    var sel=document.getElementById('tp');
+    (await r.json()).forEach(function(p){
+      var o=document.createElement('option');o.value=p.name;
+      o.textContent=p.name+' ('+(p.personalization_level||'no level')+(p.conditions.length?': '+p.conditions.join(', '):'')+')';
+      sel.appendChild(o);
+    });
+    document.getElementById('tpf').style.display='';
+  }catch(e){}
+}
+async function pickTest(name){
+  if(!name)return;
+  setSt('ls','Opening '+name+'...','load');
+  try{
+    var r=await fetch('/patient/login',{method:'POST',headers:{'Content-Type':'application/json','X-API-Key':KEY},body:JSON.stringify({name:name})});
+    var d=await r.json();
+    if(!r.ok||!d.found||d.multiple){setSt('ls',d.detail||'Could not open that patient.','err');return;}
+    clrSt('ls');document.getElementById('tp').value='';goDash(d);
+  }catch(e){setSt('ls','Network error. Please check your connection.','err');}
+}
 async function doLogin(){
   var name=document.getElementById('ln').value.trim();
   if(!name){setSt('ls','Please enter your full name.','err');return;}
@@ -515,13 +548,53 @@ async function loadWeeklyFeed(){
     if(!r.ok){wf.innerHTML='<div class="wf-empty">Could not load this week\'s content. Please try again later.</div>';return;}
     var feed=d.feed||{E:[],K:[],A:[]};
     var html='';
-    (feed.E||[]).forEach(function(m){html+=renderE(m);});
-    (feed.K||[]).forEach(function(m){html+=renderK(m);});
-    (feed.A||[]).forEach(function(m){html+=renderA(m);});
+    var rp=function(m){return (m.content||{}).format==='rulespolicy';};
+    (feed.E||[]).forEach(function(m){html+=rp(m)?renderRP(m,'','Exercise'):renderE(m);});
+    (feed.K||[]).forEach(function(m){html+=rp(m)?renderRP(m,'tk','Knowledge'):renderK(m);});
+    (feed.A||[]).forEach(function(m){html+=rp(m)?renderRP(m,'ta','Activity'):renderA(m);});
     wf.innerHTML=html||'<div class="wf-empty">No content available for this week yet. Check back soon!</div>';
   }catch(e){wf.innerHTML='<div class="wf-empty">Network error loading weekly content.</div>';}
 }
 function wfList(items){return '<ul class="wf-list">'+(items||[]).map(function(i){return '<li>'+esc(i)+'</li>';}).join('')+'</ul>';}
+// RulesPolicy items (docs/mhc_eka_api_schema.md §7): 7 daily tasks, Monday first. Today's is open.
+var WF_DAYS=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
+function wfSec(h,body){return body?'<div class="wf-section"><h4>'+h+'</h4>'+body+'</div>':'';}
+function wfTxt(t){return t?'<div class="wf-sub">'+esc(t)+'</div>':'';}
+function wfL(a){return (a||[]).length?wfList(a):'';}
+function rpTask(t){
+  var h='';
+  if(t.type==='exercise'){
+    var meta=[t.exercise_type,t.intensity,t.duration,t.frequency].filter(Boolean).map(esc).join(' · ');
+    if(t.description)h+='<div class="wf-meta">'+esc(t.description)+'</div>';
+    if(meta)h+='<div class="wf-sub">'+meta+'</div>';
+    if(t.video_url)h+='<div class="wf-sub"><a href="'+esc(t.video_url)+'" target="_blank" rel="noopener">▶ Watch the video</a></div>';
+    h+=wfSec('How to do it',wfL(t.instructions))+wfSec('Stop if',wfL(t.stop_conditions))+wfSec('Not suitable if',wfL(t.contraindications));
+    if(t.safety_note)h+='<div class="wf-take">⚠️ '+esc(t.safety_note)+'</div>';
+    if(t.progression)h+=wfSec('Next step',wfTxt(t.progression));
+  }else if(t.type==='knowledge'){
+    h+=wfL(t.key_points);
+    if(t.actionable_tip)h+='<div class="wf-take">💡 '+esc(t.actionable_tip)+'</div>';
+    if(t.warning_signs)h+=wfSec('Warning signs',wfTxt(t.warning_signs));
+  }else{
+    if(t.suggested_activity)h+='<div class="wf-meta">'+esc(t.suggested_activity)+'</div>';
+    if(t.frequency)h+='<div class="wf-sub">🗓 How often: '+esc(t.frequency)+'</div>';
+    if(t.reminder_or_nudge)h+='<div class="wf-sub">🔔 '+esc(t.reminder_or_nudge)+'</div>';
+    if(t.adaptation_tip)h+='<div class="wf-sub">🤝 If it\'s hard: '+esc(t.adaptation_tip)+'</div>';
+  }
+  return h;
+}
+function renderRP(m,cls,label){
+  var tasks=(m.content||{}).tasks||[];
+  if(!tasks.length)return '';
+  var today=(new Date().getDay()+6)%7;
+  var html='<div class="wf-card '+cls+'"><span class="wf-badge '+cls+'">'+label+' · Week '+esc(m.week_number)+'</span>';
+  html+='<div class="wf-title">'+esc(m.title)+'</div>';
+  tasks.forEach(function(t,i){
+    if(!t||t.parse_error||t.error)return;
+    html+='<details class="wf-day'+(i===today?' today':'')+'"'+(i===today?' open':'')+'><summary><span class="wf-dn">'+(i===today?'Today':WF_DAYS[i]||'Day '+(i+1))+'</span>'+esc(t.title||'')+'</summary><div class="wf-body">'+rpTask(t)+'</div></details>';
+  });
+  return html+'</div>';
+}
 function renderE(m){
   var c=m.content||{};
   if(c.parse_error)return '';

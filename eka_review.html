@@ -171,16 +171,6 @@
 
   footer { margin-top: 40px; padding-top: 18px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-dim); font-family: var(--mono); display: flex; flex-direction: column; gap: 4px; }
 
-  /* ---------- API key gate ---------- */
-  #gate { position: fixed; inset: 0; background: var(--bg); display: flex; align-items: center; justify-content: center; z-index: 100; padding: 20px; }
-  #gate .box { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); padding: 28px 26px; max-width: 380px; width: 100%; display: flex; flex-direction: column; gap: 12px; }
-  #gate h2 { margin: 0; font-size: 17px; }
-  #gate p { margin: 0; font-size: 13.5px; color: var(--text-dim); }
-  #gate input { font-family: var(--mono); font-size: 13.5px; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); width: 100%; }
-  #gate input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-  #gate button { font-family: var(--sans); font-weight: 600; font-size: 13.5px; padding: 9px 14px; border-radius: 8px; border: none; background: var(--accent); color: #F4FBF9; cursor: pointer; }
-  #gate .err { color: var(--danger); font-size: 12.5px; display: none; }
-  #gate.hidden { display: none; }
 
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
@@ -195,16 +185,6 @@
 <a href="https://nutribot.computationalrd.com/team/sentiment">Patient Sentiment</a>
 <a href="https://nutribot.computationalrd.com/team/chat">Chatbot</a>
 </nav>
-
-<div id="gate">
-  <div class="box">
-    <h2>EKA Content Review</h2>
-    <p>Enter the docs-api key to load this week's draft Exercise / Knowledge / Activity content.</p>
-    <input type="password" id="gateKey" placeholder="X-API-Key" autocomplete="off" />
-    <div class="err" id="gateErr">Invalid key — try again.</div>
-    <button id="gateSubmit">Continue</button>
-  </div>
-</div>
 
 <div class="wrap">
   <header class="page">
@@ -303,10 +283,6 @@
   Object.keys(SUB_TAGS).forEach(function (p) { SUB_TAGS[p].forEach(function (c) { SUB_TAG_CHILDREN.add(c); }); });
   var CATEGORIES = ["Exercise", "Knowledge", "Activity"];
   var CAT_COLORS = { Exercise: "var(--cat-exercise)", Knowledge: "var(--cat-knowledge)", Activity: "var(--cat-activity)" };
-  var KEY_STORAGE = "eka_review_api_key";
-  // Set true when a valid admin_token cookie is found (see /admin/login on
-  // the nutribot service) — lets the manual key gate be skipped entirely.
-  var cookieAuthed = false;
 
   // ISO week 35, 2026 (Mon 24/8-Sun 30/8) is relabeled "Week 1" on this page
   // — the underlying week_number stored in the DB stays the real ISO week
@@ -395,28 +371,11 @@
     return key.replace(/_/g, " ").replace(/\b\w/g, function (c) { return c.toUpperCase(); });
   }
 
-  // ---------- API key gate ----------
-  function getKey() { return localStorage.getItem(KEY_STORAGE) || ""; }
-  function setKey(k) { localStorage.setItem(KEY_STORAGE, k); }
-  function showGate(errMsg) {
-    document.getElementById("gate").classList.remove("hidden");
-    var err = document.getElementById("gateErr");
-    if (errMsg) { err.textContent = errMsg; err.style.display = "block"; } else { err.style.display = "none"; }
-  }
-  function hideGate() { document.getElementById("gate").classList.add("hidden"); }
   // There's no standing shared key anymore (team sign-in only) — a 401 here
   // means the session cookie is missing/expired, not a wrong key, so send
   // the whole page back through sign-in instead of re-prompting for a key.
   function redirectToTeamLogin() { window.location.href = "https://nutribot.computationalrd.com/team/login?next=" + encodeURIComponent(window.location.href); }
 
-  document.getElementById("gateSubmit").addEventListener("click", submitKey);
-  document.getElementById("gateKey").addEventListener("keydown", function (e) { if (e.key === "Enter") submitKey(); });
-  function submitKey() {
-    var k = document.getElementById("gateKey").value.trim();
-    if (!k) return;
-    setKey(k);
-    loadData();
-  }
 
   // ---------- Reviewer name ----------
   // Dropdown roster — keep in sync with eval/judge_calibration_app.html.
@@ -452,7 +411,7 @@
   function apiPost(path, body) {
     return fetch(path, {
       method: "POST",
-      headers: { "X-API-Key": getKey(), "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body || {}),
     }).then(function (res) {
       if (res.status === 401) { redirectToTeamLogin(); throw new Error("unauthorized"); }
@@ -477,18 +436,15 @@
 
   // ---------- Data loading ----------
   function loadData() {
-    var key = getKey();
-    if (!key && !cookieAuthed) { redirectToTeamLogin(); return; }
     document.getElementById("grid").innerHTML = '<div class="loading-state">Loading…</div>';
     var qs = state.includeExpired ? "?include_expired=true" : "";
-    fetch("/eka-review/data" + qs, { headers: { "X-API-Key": key } })
+    fetch("/eka-review/data" + qs)
       .then(function (res) {
         if (res.status === 401) { redirectToTeamLogin(); throw new Error("unauthorized"); }
         if (!res.ok) throw new Error("HTTP " + res.status);
         return res.json();
       })
       .then(function (data) {
-        hideGate();
         ALL_ITEMS = data.materials || [];
         if (state.week === null) {
           var weeks = Array.from(new Set(ALL_ITEMS.map(function (m) { return m.week_number; }))).sort(function (a, b) { return b - a; });
@@ -1128,17 +1084,14 @@
   }
 
   function loadExerciseCatalog() {
-    var key = getKey();
-    if (!key && !cookieAuthed) { redirectToTeamLogin(); return; }
     document.getElementById("exGrid").innerHTML = '<div class="loading-state">Loading…</div>';
-    fetch("/eka-review/exercise-catalog", { headers: { "X-API-Key": key } })
+    fetch("/eka-review/exercise-catalog")
       .then(function (res) {
         if (res.status === 401) { redirectToTeamLogin(); throw new Error("unauthorized"); }
         if (!res.ok) throw new Error("HTTP " + res.status);
         return res.json();
       })
       .then(function (data) {
-        hideGate();
         exLoaded = true;
         ALL_EXERCISE_ITEMS = data.entries || [];
         buildExTypeChips();
@@ -1433,14 +1386,8 @@
 
   buildCategorySeg();
   buildLevelSeg();
-  fetch("/whoami", { credentials: "include" })
-    .then(function (r) { return r.ok; })
-    .catch(function () { return false; })
-    .then(function (ok) {
-      cookieAuthed = ok;
-      var saved = getKey();
-      if (saved || cookieAuthed) loadData(); else redirectToTeamLogin();
-    });
+  // The page is only served to a signed-in team session (docs_api.eka_review_page).
+  loadData();
 })();
 </script>
 </body>

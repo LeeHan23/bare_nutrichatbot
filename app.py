@@ -691,6 +691,15 @@ async def patient_login(
     }
 
 
+@app.get("/patient/list", tags=["Patients"])
+async def patient_list(client=Depends(get_api_client), database: Session = Depends(get_db)):
+    """This clinic's patients, for the chatbot page's test-patient picker.
+    Same key and same exposure as /patient/login, which returns a full profile by name."""
+    rows = database.query(db.Patient).filter(db.Patient.client_id == client.id).order_by(db.Patient.id).all()
+    return [{"name": p.name, "personalization_level": p.personalization_level,
+             "conditions": p.conditions or []} for p in rows]
+
+
 class PatientRegisterRequest(_BaseModel):
     name: str
     ic_number: str
