@@ -101,6 +101,16 @@ def whoami(request: Request, database: Session = Depends(get_db)):
     return {"signed_in": True, "name": client.client_name}
 
 
+@router.get("/chat")
+def chat(request: Request, database: Session = Depends(get_db)):
+    """The chatbot page takes its key from ?key=, and the cookie is HttpOnly, so
+    the other team sites' "Chatbot" link comes through here."""
+    key = request.cookies.get(TEAM_COOKIE_NAME)
+    if not (key and db.get_client_by_key(database, key)):
+        return RedirectResponse(url=f"/team/login?next={quote('/team/chat')}")
+    return RedirectResponse(url=f"/?key={quote(key)}")
+
+
 @router.get("", response_class=HTMLResponse)
 def hub(request: Request, database: Session = Depends(get_db)):
     key = request.cookies.get(TEAM_COOKIE_NAME)

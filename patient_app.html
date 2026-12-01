@@ -157,6 +157,15 @@ body::before{content:'';position:fixed;inset:0;background-image:radial-gradient(
 </style>
 </head>
 <body>
+<nav class="sitebar" aria-label="Switch site" hidden>
+<style>.sitebar{position:fixed;top:0;left:0;right:0;z-index:300;height:38px;box-sizing:border-box;display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;padding:0 16px;font:13px/1.5 system-ui,sans-serif;background:#fff;color:#1f2a24;border-bottom:1px solid #dfe6e1;overflow-x:auto}.sitebar[hidden]{display:none}.sitebar span{opacity:.65}.sitebar a{color:inherit;text-decoration:none}.sitebar a:hover{text-decoration:underline}.sitebar a[aria-current]{font-weight:700;border-bottom:2px solid currentColor}body.sb-on .screen{top:38px}body.sb-on .dash{height:100%}@media(max-width:768px){body.sb-on .sidebar{top:38px}}</style>
+<span>Switch site:</span>
+<a href="https://nutribot.computationalrd.com/team">Team hub</a>
+<a href="https://docs-api.computationalrd.com/eka-review">EKA Review</a>
+<a href="https://eval.computationalrd.com/">Eval &amp; sign-off</a>
+<a href="https://nutribot.computationalrd.com/team/sentiment">Patient Sentiment</a>
+<a href="https://nutribot.computationalrd.com/team/chat" aria-current="page">Chatbot</a>
+</nav>
 
 <div id="scr-login" class="screen active">
 <div class="card">
@@ -283,7 +292,7 @@ var META_MARKER='\n\n[[NUTRIBOT_META]]';
 (function(){
   var p=new URLSearchParams(location.search);
   var k=p.get('key')||p.get('api_key');
-  if(k){KEY=k;document.getElementById('cb').classList.add('show');}
+  if(k){KEY=k;document.getElementById('cb').classList.add('show');document.querySelector('.sitebar').hidden=false;document.body.classList.add('sb-on');}
   else{document.getElementById('kr').classList.add('show');}
   document.getElementById('ln').focus();
 })();
