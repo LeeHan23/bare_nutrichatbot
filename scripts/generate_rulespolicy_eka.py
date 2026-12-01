@@ -253,7 +253,9 @@ def _task(v, i, k, chunks, done):
     avoid = [t["title"] for t in done if not _failed(t) and t.get("title")]
     try:
         if v["content_type"] == "E":
-            return _exercise(v, seed=i + 37 * k, avoid=avoid)  # k=0 keeps seed=i, as the first sample run
+            t = _exercise(v, seed=i + 37 * k, avoid=avoid)  # k=0 keeps seed=i, as the first sample run
+            # Same list -> same mangled title on every retry; a new seed gives a new list.
+            return t if not _failed(t) else _exercise(v, seed=i + 37 * k + 1, avoid=avoid)
         if v["content_type"] == "K":
             return _knowledge(v, chunks, avoid)
         return _activity(v, avoid)
