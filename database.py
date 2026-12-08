@@ -759,6 +759,8 @@ def upsert_eka_material(
     if existing and force:
         if existing.raw_tips != raw_content:
             existing.is_active = False  # new text has not been reviewed
+            # New text gets a full review window: expiry counts from (re)generation.
+            existing.expires_at = datetime.utcnow() + timedelta(days=EKA_EXPIRY_DAYS)
         existing.raw_tips = raw_content
         existing.title = title
         existing.condition_tags = condition_tags
@@ -787,6 +789,25 @@ def upsert_eka_material(
     return mat
 
 
+# A week is served (feed, MHC push) and kept from cleanup once this share of its
+# rows is approved. Any-approved-row was the old rule: 3 early approvals in week 48
+# made it "the" week, so the 2026-12-07 cleanup deleted the approved week 42.
+SERVED_WEEK_MIN_APPROVED = 0.9
+
+
+def latest_served_week(db_session) -> int | None:
+    """Newest EKA week with at least SERVED_WEEK_MIN_APPROVED of its rows approved."""
+    from sqlalchemy import func, case
+    M = ContentMaterial
+    rows = (
+        db_session.query(M.week_number, func.count(M.id), func.sum(case((M.is_active.is_(True), 1), else_=0)))
+        .filter(M.content_type.isnot(None), M.week_number.isnot(None))
+        .group_by(M.week_number).all()
+    )
+    # ponytail: max(week_number) has no year; at the Jan rollover week 52 beats week 1.
+    return max((w for w, n, a in rows if a and a >= SERVED_WEEK_MIN_APPROVED * n), default=None)
+
+
 def cleanup_expired_eka_materials(db_session) -> int:
     """
     Archive-then-delete EKA materials whose expires_at has passed. For
@@ -812,11 +833,7 @@ def cleanup_expired_eka_materials(db_session) -> int:
 
     # Keep the latest approved week: content_api_router._feed falls back to it
     # while newer weeks are still unreviewed, so the app feed never goes empty.
-    latest_approved = (
-        db_session.query(func.max(ContentMaterial.week_number))
-        .filter(ContentMaterial.is_active.is_(True), ContentMaterial.content_type.isnot(None))
-        .scalar()
-    )
+    latest_approved = latest_served_week(db_session)
     expired = (
         db_session.query(ContentMaterial)
         .filter(

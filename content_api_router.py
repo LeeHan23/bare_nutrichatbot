@@ -24,7 +24,6 @@ from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Header
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 import database as db
@@ -172,20 +171,16 @@ def weekly_feed(
 
 
 def _feed(database, groups, week_number, is_active, personalization_level=None, onboarding_stage=None) -> dict:
-    """E/K/A feed for these groups. With no explicit week and nothing approved
-    for the current ISO week, serves the latest approved week instead
-    (expiry ignored) so app clients keep getting reviewed content while newer
-    weeks wait for review; `fallback_from_week` says when that happened."""
+    """E/K/A feed for these groups. With no explicit week, serves the newest
+    week that is (almost) fully approved (db.latest_served_week, expiry ignored),
+    so a few early approvals in a newer week don't empty the feed;
+    `fallback_from_week` says when that isn't the current ISO week."""
     week = week_number or date.today().isocalendar()[1]
     fallback_from = None
     if week_number is None and is_active:
-        M = db.ContentMaterial
-        if not database.query(M.id).filter(M.week_number == week, M.is_active.is_(True)).first():
-            # ponytail: max(week_number) has no year, so at the Jan rollover week 52
-            # beats week 1; add a year column if content spans years.
-            latest = database.query(func.max(M.week_number)).filter(M.is_active.is_(True)).scalar()
-            if latest:
-                fallback_from, week = week, latest
+        served = db.latest_served_week(database)
+        if served and served != week:
+            fallback_from, week = week, served
 
     materials = db.get_weekly_feed_for_conditions(
         database,
