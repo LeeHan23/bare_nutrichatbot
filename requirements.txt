@@ -62,3 +62,7 @@ cryptography  # MHC field encryption enc:v1 (myheart_db.py)
 # 0.1.52's packaging<24 pin above (pip resolver warning, not a runtime break —
 # verified 2026-07-29 that langchain-core/langchain-community still import
 # and rag.py's full pipeline still runs correctly with packaging 26.2).
+
+#--- Language ID + dialect eval ---
+fasttext==0.9.3  # bm_normalise.detect_language; model file: models/fasttext-language-detection-v2/fasttext.ftz
+sacrebleu  # scripts/build_dialect_testset.py round-trip chrF

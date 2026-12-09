@@ -1,0 +1,118 @@
+{
+ "dbp_dialect_real": {
+  "johor": {
+   "n": 540,
+   "heuristic": 0.224,
+   "fasttext": 0.957,
+   "labels": {
+    "local-malay": 0.861,
+    "socialmedia-indonesian": 0.069,
+    "standard-malay": 0.028,
+    "other": 0.022,
+    "standard-indonesian": 0.009,
+    "manglish": 0.007,
+    "none": 0.004
+   }
+  },
+  "kedah": {
+   "n": 763,
+   "heuristic": 0.233,
+   "fasttext": 0.978,
+   "labels": {
+    "local-malay": 0.948,
+    "socialmedia-indonesian": 0.022,
+    "other": 0.014,
+    "standard-malay": 0.008,
+    "standard-indonesian": 0.004,
+    "manglish": 0.004
+   }
+  },
+  "kelantan": {
+   "n": 850,
+   "heuristic": 0.007,
+   "fasttext": 0.876,
+   "labels": {
+    "local-malay": 0.706,
+    "socialmedia-indonesian": 0.165,
+    "other": 0.104,
+    "manglish": 0.011,
+    "standard-malay": 0.006,
+    "local-english": 0.004,
+    "standard-mandarin": 0.002,
+    "none": 0.002,
+    "standard-indonesian": 0.001
+   }
+  },
+  "melaka": {
+   "n": 387,
+   "heuristic": 0.274,
+   "fasttext": 0.974,
+   "labels": {
+    "local-malay": 0.92,
+    "socialmedia-indonesian": 0.049,
+    "other": 0.023,
+    "standard-malay": 0.003,
+    "standard-indonesian": 0.003,
+    "manglish": 0.003
+   }
+  },
+  "negeri_sembilan": {
+   "n": 603,
+   "heuristic": 0.131,
+   "fasttext": 0.919,
+   "labels": {
+    "local-malay": 0.751,
+    "socialmedia-indonesian": 0.158,
+    "other": 0.06,
+    "manglish": 0.01,
+    "standard-malay": 0.008,
+    "local-english": 0.005,
+    "none": 0.005,
+    "standard-indonesian": 0.002,
+    "standard-english": 0.002
+   }
+  },
+  "pahang": {
+   "n": 695,
+   "heuristic": 0.04,
+   "fasttext": 0.954,
+   "labels": {
+    "local-malay": 0.773,
+    "socialmedia-indonesian": 0.16,
+    "other": 0.024,
+    "standard-malay": 0.022,
+    "standard-indonesian": 0.012,
+    "manglish": 0.009,
+    "none": 0.001
+   }
+  },
+  "pulau_pinang": {
+   "n": 773,
+   "heuristic": 0.27,
+   "fasttext": 0.986,
+   "labels": {
+    "local-malay": 0.95,
+    "socialmedia-indonesian": 0.026,
+    "other": 0.01,
+    "standard-malay": 0.006,
+    "standard-indonesian": 0.006,
+    "manglish": 0.001
+   }
+  },
+  "ALL": {
+   "n": 4611,
+   "heuristic": 0.158,
+   "fasttext": 0.946
+  }
+ },
+ "test_rag_bm": {
+  "n": 17,
+  "heuristic": 1.0,
+  "fasttext": 1.0
+ },
+ "test_rag_en": {
+  "n": 97,
+  "heuristic": 1.0,
+  "fasttext": 1.0
+ }
+}

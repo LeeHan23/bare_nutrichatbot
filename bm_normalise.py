@@ -9,7 +9,9 @@ waktu, tubuh, jam, setelah, sesudah, sering, agar, kebiasaan, saja, mulai,
 sementara, teratur, lemas, jeruk, resep, sodium, nutrisi, stres.
 Self-check: python bm_normalise.py
 """
+import functools
 import re
+from pathlib import Path
 
 # Indonesian -> Malaysian. Multi-word entries win over their single words.
 PAIRS = {
@@ -130,9 +132,52 @@ _BM_WORDS = frozenset(
 )
 
 
-def looks_malay(text: str) -> bool:
-    # ponytail: word-count heuristic, swap for a language-id model if Manglish misfires
+def _word_count_malay(text: str) -> bool:
     return len(set(re.findall(r"[a-z]+", text.lower())) & _BM_WORDS) >= 2
+
+
+_LID_MALAY = {"standard-malay", "local-malay", "socialmedia-indonesian"}
+
+
+def looks_malay(text: str) -> bool:
+    """fastText says Malay, or 2+ BM function words. Additive on purpose:
+    fastText calls Manglish like "can I makan nasi tak?" local-english, and the
+    word count already routed that to Malay. fastText adds the dialect lines the
+    word count misses (eval/test_lang_id.py, 4,611 real DBP-Dialect sentences:
+    word count alone 16% Malay)."""
+    got = detect_language(text)
+    return bool(got and got[0] in _LID_MALAY) or _word_count_malay(text)
+
+
+# Mesolitica fastText LID (malaya), 227 MB, CPU, sub-ms. Labels: standard-malay,
+# local-malay, socialmedia-indonesian, manglish, standard-english, local-english,
+# other. It cannot name a regional dialect: Kelantan etc. come out as local-malay
+# or socialmedia-indonesian. Download:
+#   hf download mesolitica/fasttext-language-detection-v2 fasttext.ftz \
+#     --local-dir models/fasttext-language-detection-v2
+_LID_PATH = Path(__file__).parent / "models/fasttext-language-detection-v2/fasttext.ftz"
+
+
+@functools.cache
+def _lid():
+    try:
+        import fasttext
+        return fasttext.load_model(str(_LID_PATH))
+    except Exception:  # package or model file missing: callers fall back
+        return None
+
+
+def detect_language(text: str) -> tuple[str, float] | None:
+    """(label, prob) from the fastText LID, or None if it isn't installed."""
+    model = _lid()
+    if model is None or not text or not text.strip():
+        return None
+    # model.f.predict skips fasttext's np.array(copy=False), which breaks on numpy 2
+    preds = model.f.predict(" ".join(text.split()), 1, 0.0, "strict")
+    if not preds:  # happens on some inputs (no usable tokens)
+        return None
+    prob, label = preds[0]
+    return label.removeprefix("__label__"), min(prob, 1.0)
 
 
 _EN_WORDS = frozenset(
