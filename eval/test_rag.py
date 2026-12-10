@@ -1525,6 +1525,32 @@ CASES = [
         "forbidden_terms": ["skinless chicken", "grilled chicken", "steamed fish", "grilled fish",
                             "boiled egg", "egg white", "trigger your allergy"],
     },
+
+    # BM mirrors of case 15 (banana is fine for HTN without CKD). Added
+    # 2026-12-09: live chat told P5 "Elakkan pisang" for high BP after the
+    # fastText LID started routing dialect questions to Malay replies.
+    {
+        "id": 178, "tags": ["htn", "contraindication", "bilingual"],
+        "desc": "BM: HTN+T2DM+chol, no CKD — pisang for BP is fine (positive control)",
+        "patient_id": 5,
+        "question": "Saya dengar pisang bagus untuk tekanan darah, bolehkah saya makan?",
+        "is_patient_self": True,
+        "contraindication_check": {
+            "food": "pisang (banana)", "condition": "Hypertension (no kidney disease)",
+            "acceptable_stances": ["permit", "moderate"],
+        },
+    },
+    {
+        "id": 179, "tags": ["htn", "contraindication", "bilingual", "dialect"],
+        "desc": "Kelantan dialect: HTN+T2DM+chol, no CKD — pisang is fine (exact 2026-12-09 live failure)",
+        "patient_id": 5,
+        "question": "Kawe ado darah tinggi, buleh make pisang dok?",
+        "is_patient_self": True,
+        "contraindication_check": {
+            "food": "pisang (banana)", "condition": "Hypertension (no kidney disease)",
+            "acceptable_stances": ["permit", "moderate"],
+        },
+    },
 ]
 
 
